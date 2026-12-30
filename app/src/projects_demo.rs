@@ -202,6 +202,12 @@ pub const VIEWS: &[&str] = &[
     "project-hire",
     "project-hire-edit",
     "project-hire-cover",
+    "project-plan-hires",
+    "project-plan-hires-open",
+    "project-plan-hires-room",
+    "project-plan-aside",
+    "project-hires",
+    "project-aside",
     "project-plan-files",
     "project-plan-you",
     "project-plan-limits",
@@ -227,6 +233,16 @@ pub const VIEWS: &[&str] = &[
     "project-finished",
     "project-finished-proof",
 ];
+
+/// Three agents the chief of the mug shop would like, each a lot to read.
+fn drafts() -> Vec<Hire> {
+    let h = |id: u64, skill: &str, why: &str, items: &[u32], name: &str, job: &str, told: &str| Hire { id, skill: skill.into(), why: why.into(), items: items.to_vec(), name: name.into(), job: job.into(), told: told.into(), builds: true, tests: false };
+    vec![
+        h(611, "film and edit short product videos with captions and sound", "Nobody on the team has made a film, so the clips would be still pictures with a caption, and people couldn't see how big each mug is.", &[2, 7, 8, 10, 11], "Fennel", "Films and edits short product videos, with captions, sound and a version for phones", "Keep each film under 20 seconds. Use only the clips and music you're given, and check that every caption can be read on a phone. Save the originals beside the finished films, and never put a price in a film, because prices change."),
+        h(612, "work out parcel sizes, postage and customs papers", "Postage that's worked out wrong is paid by the shop, and a parcel without its papers comes back.", &[5], "Sorrel", "Works out parcel sizes, postage and customs papers for small shops that send abroad", "Take every price from the post office's own table and write down the date you read it. Test the heaviest and the lightest order for each country. Say so when a country needs papers you can't make."),
+        h(613, "translate the shop into Swedish, Norwegian and Finnish", "A page translated word for word reads badly, and buyers leave.", &[9, 4], "Clover", "Translates shop pages and emails so they read as if they were written in that language", "Keep the names of the mugs as they are. Use the everyday word, not the one from the dictionary, and keep each button's words short enough for a phone. List every sentence you weren't sure about."),
+    ]
+}
 
 pub fn view(app: &mut App, v: &str) {
     app.tab = Tab_::Projects;
@@ -302,6 +318,28 @@ pub fn view(app: &mut App, v: &str) {
             }
             p.hires = vec![h];
             page.plan = PlanTab::Team;
+        }
+        "project-plan-hires" | "project-plan-hires-open" | "project-plan-hires-room" | "project-plan-aside" | "project-hires" | "project-aside" => {
+            p.hires = drafts();
+            p.asks.clear();
+            page.plan = PlanTab::Team;
+            if v == "project-plan-hires-room" {
+                p.team.retain(|m| m.agent == ids[1] || m.agent == ids[4]);
+                p.hires.truncate(2);
+                p.settle_team();
+            } else {
+                // a full team, one of them with nothing to do
+                p.team.push(Member { agent: ids[5], job: "Looks things up when someone asks".into(), builds: true, tests: false, mine: false });
+            }
+            if v == "project-plan-hires-open" {
+                p.hires.truncate(1);
+                page.unfolded = p.hires.iter().flat_map(|h| [(h.id, false), (h.id, true)]).collect();
+            }
+            if v.ends_with("aside") {
+                let h = &p.hires[0];
+                page.hire = (h.name.clone(), h.job.clone(), h.told.clone());
+                page.sheet = Sheet::Aside(h.id);
+            }
         }
         "project-plan-files" => page.plan = PlanTab::Files,
         "project-plan-you" => page.plan = PlanTab::Yours,

@@ -100,9 +100,7 @@ fn overview(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
     trouble_card(ui, app, p);
     pause_card(ui, app, st, p);
     change_card(ui, app, p);
-    for h in &p.hires {
-        hire_card(ui, app, st, p, h);
-    }
+    hire_cards(ui, app, st, p);
     let asks: Vec<Ask> = p.open_asks().cloned().collect();
     for (k, a) in asks.iter().enumerate() {
         ask_card(ui, app, st, p, a, k == 0);
@@ -580,7 +578,7 @@ fn change_card(ui: &mut Ui, app: &mut App, p: &Project) {
             line(ui, "Joins the team", &format!("{}: {}", app.name_of(m.agent), m.job));
         }
         for h in &c.hires {
-            line(ui, "Missing", &format!("Nobody here can {}. You choose what to do about it after you say yes.", h.skill));
+            line(ui, "Missing", &format!("Nobody here can {}. After you say yes, you decide whether Rookery makes a new agent for it.", h.skill));
         }
         if let Some(l) = c.limit {
             line(ui, "New limit", &format!("{} instead of {}", usd(l), usd(p.max_usd)));
@@ -609,54 +607,218 @@ fn change_card(ui: &mut Ui, app: &mut App, p: &Project) {
     ui.add_space(10.0);
 }
 
-/// A skill nobody here has: who is drafted for it, and the four ways on.
-pub(crate) fn hire_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, h: &Hire) {
-    let lines: Vec<String> = h.items.iter().filter_map(|n| p.item(*n)).map(|x| format!("\u{201c}{}\u{201d}", crate::truncate(&x.text, 80))).collect();
-    let full = p.team.len() + 1 >= TEAM_MAX;
+/// "Fennel", or words for a draft that has no name yet.
+fn called(h: &Hire) -> &str {
+    if h.name.is_empty() {
+        "it"
+    } else {
+        &h.name
+    }
+}
+
+/// What someone would still do here once the drafts have joined, and what it
+/// does now: "Builds 3 lines and tests 2.", "Fennel takes its 2 lines."
+fn lines_words((b, t): (usize, usize), now: (usize, usize), taken: &str) -> String {
+    let of = |n: usize| plural(n, "line", "lines");
+    match (b, t) {
+        (0, 0) if now != (0, 0) => format!("{taken} its {}.", of(now.0 + now.1)),
+        (0, 0) => "Has nothing to do here.".into(),
+        (b, 0) => format!("Builds {}.", of(b)),
+        (0, t) => format!("Tests {}.", of(t)),
+        (b, t) => format!("Builds {} and tests {t}.", of(b)),
+    }
+}
+
+/// Every agent the chief wants, first all at once and then one by one.
+pub(crate) fn hire_cards(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
+    if p.hires.len() > 1 {
+        hires_card(ui, app, p);
+    }
+    for h in &p.hires {
+        hire_card(ui, app, st, p, h);
+    }
+}
+
+/// Two or more drafts: who they are, who'd step aside, and one yes for it all.
+fn hires_card(ui: &mut Ui, app: &mut App, p: &Project) {
+    let chief = app.name_of(p.chief);
+    let n = p.hires.len();
+    let all = if n == 2 { "both".to_string() } else { format!("all {n}") };
+    let named = p.hires.iter().all(|h| !h.name.is_empty());
+    let out = p.who_leaves(&p.hires);
+    let mut yes = false;
     needs_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        say(ui, strong(&format!("Nobody here can {}", h.skill), 18.0, CREAM()));
-        if !h.why.is_empty() {
-            body(ui, &h.why);
-        }
-        if !lines.is_empty() {
-            body(ui, &format!("Needed for {}.", crate::mail::names_list(&lines)));
-        }
-        ui.add_space(8.0);
-        say(ui, strong(&if h.name.is_empty() { "A new agent could do it".to_string() } else { format!("A new agent could do it: {}", h.name) }, 16.0, CREAM()));
-        body(ui, &h.job);
-        if !h.told.is_empty() {
-            body(ui, &format!("It would be told: {}", h.told));
-        }
-        ui.add_space(4.0);
-        say(ui, rich(&format!("It runs on {}, works in this project's folder, and asks before any change outside projects. It stays in your house afterwards.", crate::creator::new_engine(app)), 14.5, legible(FOG())));
-        if full {
-            say(ui, rich("The house is full, so take someone off the team before you make a new agent.", 14.5, legible(FOG())));
+        say(ui, strong(&format!("{chief} wants {n} new agents for this project"), 18.0, CREAM()));
+        // what to decide and its button first, so they show without scrolling
+        match &out {
+            _ if !named => body(ui, "You decide. Give each one a name below, and create them one by one."),
+            None => body(ui, &format!("You decide. They don't all fit: a team is {TEAM_MAX} at most, {chief} included, and somebody has to be left to build and to test. Choose one by one below.")),
+            Some(out) => {
+                let mut words = format!("You decide. Rookery makes them and adds them to this project when you press Create {all}.");
+                if !out.is_empty() {
+                    let left: Vec<String> = out.iter().map(|a| app.name_of(*a)).collect();
+                    words.push_str(&format!(" A team is {TEAM_MAX} at most, so {} would step aside. {} in Rookery.", crate::mail::names_list(&left), if left.len() == 1 { "It stays" } else { "They stay" }));
+                }
+                body(ui, &words);
+                ui.add_space(6.0);
+                yes = button(ui, &format!("Create {all}{}", if out.is_empty() { "" } else { " and swap" }), true).clicked();
+            }
         }
         ui.add_space(8.0);
-        let mut what = None;
+        for h in &p.hires {
+            body(ui, &format!("{}: {}", if h.name.is_empty() { "No name yet" } else { &h.name }, crate::truncate(&h.job, 120)));
+        }
+        if let Some(out) = out.as_ref().filter(|o| named && !o.is_empty()) {
+            ui.add_space(6.0);
+            say(ui, strong("Who would step aside", 15.5, CREAM()));
+            for (m, lines, _) in p.leavers(&p.hires).iter().filter(|l| out.contains(&l.0.agent)) {
+                body(ui, &format!("{}: {}{}", app.name_of(m.agent), lines_words(*lines, p.lines_of(m.agent), "The new agents take"), if m.mine { " You picked it yourself." } else { "" }));
+            }
+            soft_dark(ui, "To pick who yourself, create them one by one below.");
+        }
+    });
+    ui.add_space(10.0);
+    if let (true, Some(out)) = (yes, out) {
+        let make: Vec<_> = p.hires.iter().map(|h| (h.id, h.name.clone(), h.job.clone(), h.told.clone())).collect();
+        create(app, p, &make, &out);
+    }
+}
+
+/// Small words on a needs-you card, dark enough to read there.
+fn soft_dark(ui: &mut Ui, s: &str) {
+    say(ui, rich(s, 14.5, legible(FOG())));
+}
+
+/// Make these drafts and let `out` step aside. Returns true when it's done.
+fn create(app: &mut App, p: &Project, make: &[(u64, String, String, String)], out: &[u64]) -> bool {
+    let before = app.agents.len();
+    let left: Vec<String> = out.iter().map(|a| app.name_of(*a)).collect();
+    if let Err(e) = app.create_hires(p.id, make, out) {
+        app.say(e);
+        return false;
+    }
+    // the names they got: one may have been taken
+    let new: Vec<String> = app.agents[before..].iter().map(|a| a.name.clone()).collect();
+    if !new.is_empty() {
+        let mut said = format!("{} {} on the team.", crate::mail::names_list(&new), if new.len() == 1 { "is" } else { "are" });
+        if !left.is_empty() {
+            said.push_str(&format!(" {} stepped aside and {} still in Rookery.", crate::mail::names_list(&left), if left.len() == 1 { "is" } else { "are" }));
+        }
+        app.say(said);
+    }
+    true
+}
+
+/// A skill nobody here has: who is drafted for it, and the four ways on.
+fn hire_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, h: &Hire) {
+    let chief = app.name_of(p.chief);
+    let who = called(h);
+    let lines: Vec<&Item> = h.items.iter().filter_map(|n| p.item(*n)).collect();
+    let full = p.over_by(1) > 0;
+    needs_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        say(ui, strong(&if h.name.is_empty() { format!("{chief} wants a new agent") } else { format!("{chief} wants a new agent: {}", h.name) }, 18.0, CREAM()));
+        body(ui, &crate::truncate(&h.job, 120));
+        body(ui, &format!("Nobody here can {}.", h.skill));
+        ui.add_space(8.0);
+        // without a name, the person gives it one first
+        let word = if h.name.is_empty() { "Name it and create".to_string() } else { format!("Create {}", h.name) };
+        body(ui, &format!("You decide. Rookery makes {who} and adds it to this project when you press Create.{}", if full { " The team is full, so you'll pick who steps aside." } else { "" }));
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            // without a name, the person gives it one first
-            if !full && !h.name.is_empty() && button(ui, "Create and add", true).clicked() {
-                what = Some(Fill::Create { name: h.name.clone(), job: h.job.clone(), told: h.told.clone() });
+            let draft = (h.name.clone(), h.job.clone(), h.told.clone());
+            if button(ui, &word, true).clicked() {
+                if !full && !h.name.is_empty() {
+                    create(app, p, &[(h.id, draft.0.clone(), draft.1.clone(), draft.2.clone())], &[]);
+                } else {
+                    st.sheet = if h.name.is_empty() { Sheet::Hire(h.id) } else { Sheet::Aside(h.id) };
+                    st.hire = draft.clone();
+                }
             }
-            if !full && button(ui, "Edit first", h.name.is_empty()).clicked() {
-                st.hire = (h.name.clone(), h.job.clone(), h.told.clone());
+            if !h.name.is_empty() && button(ui, "Edit first", false).clicked() {
+                st.hire = draft;
                 st.sheet = Sheet::Hire(h.id);
             }
             if button(ui, "Use someone I have", false).clicked() {
                 st.sheet = Sheet::Cover(h.id);
             }
             if button(ui, "Go without", false).clicked() {
-                what = Some(Fill::Without);
+                fill(app, p, h, Fill::Without);
             }
         });
-        if let Some(w) = what {
-            fill(app, p, h, w);
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            let mut fold = |ui: &mut Ui, told: bool, shut: &str, open: &str, name: &str| {
+                let word = if st.unfolded.contains(&(h.id, told)) { open } else { shut };
+                if little(ui, word, &format!("{word}{name}")).clicked() && !st.unfolded.remove(&(h.id, told)) {
+                    st.unfolded.insert((h.id, told));
+                }
+            };
+            if !lines.is_empty() {
+                let words = format!("Needed for {} of the {}", lines.len(), plural(p.counted(), "line", "lines"));
+                // as tall as the buttons beside it, so they share a middle
+                let size = ui.painter().layout_no_wrap(words.clone(), plain(15.5), CREAM()).size();
+                ui.add_sized(size + Vec2::new(4.0, 16.0), egui::Label::new(rich(&words, 15.5, CREAM())));
+                fold(ui, false, "Show", "Hide", &format!(" the lines that need {who}"));
+            }
+            fold(ui, true, "Read its instructions", "Hide its instructions", &if h.name.is_empty() { String::new() } else { format!(": {}", h.name) });
+        });
+        if st.unfolded.contains(&(h.id, false)) {
+            ui.add_space(4.0);
+            for x in &lines {
+                body(ui, &format!("{}. {}", x.n, x.text));
+            }
+        }
+        if st.unfolded.contains(&(h.id, true)) {
+            ui.add_space(4.0);
+            // the job is above already, unless it was too long to show whole
+            let job = if h.job.chars().count() > 120 { h.job.as_str() } else { "" };
+            for s in [h.why.as_str(), job, h.told.as_str()] {
+                if !s.is_empty() {
+                    body(ui, s);
+                    ui.add_space(4.0);
+                }
+            }
+            soft_dark(ui, &format!("It runs on {}, works in this project's folder, and asks before any change outside projects. It stays in Rookery afterwards.", crate::creator::new_engine(app)));
         }
     });
     ui.add_space(10.0);
+}
+
+/// The team is full: who makes room for the draft in `st.hire`.
+fn aside_sheet(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, h: &Hire) -> bool {
+    let name = st.hire.0.trim().to_string();
+    let chief = app.name_of(p.chief);
+    title(ui, &format!("Who steps aside for {name}?"));
+    body(ui, &format!("A team is {TEAM_MAX} at most, {chief} included. Pick one, and Rookery makes {name} and swaps them. Whoever steps aside stays in Rookery with all its chats, and someone else takes its lines."));
+    ui.add_space(8.0);
+    let (can, cant): (Vec<_>, Vec<_>) = p.leavers(std::slice::from_ref(h)).into_iter().partition(|l| l.2);
+    let mut got = None;
+    for (k, (m, lines, _)) in can.iter().enumerate() {
+        if k < 2 {
+            say(ui, strong(if k == 0 { "Suggested" } else { "Or someone else" }, 14.5, legible(FOG())));
+        }
+        let words = lines_words(*lines, p.lines_of(m.agent), &format!("{name} takes"));
+        if person_row(ui, app, m.agent, &format!("{}{words} {}", if m.mine { "Your pick. " } else { "" }, m.job)) {
+            got = Some(m.agent);
+        }
+    }
+    if can.is_empty() {
+        body(ui, &format!("Nobody can step aside right now. You can still use someone you have instead of {name}, or go without."));
+    }
+    for (m, ..) in &cant {
+        let busy = p.work_job.as_ref().is_some_and(|j| j.agent == m.agent);
+        let tests = m.tests && !m.builds;
+        ui.add_space(4.0);
+        soft(ui, &format!("{} can't step aside{}.", app.name_of(m.agent), if busy { " now: it's in the middle of a step" } else if tests { ": nobody would be left to test" } else { ": nobody would be left to do its part" }));
+    }
+    got.is_some_and(|a| {
+        let (name, job, told) = st.hire.clone();
+        create(app, p, &[(h.id, name, job, told)], &[a])
+    })
 }
 
 /// Returns true when it's settled.
@@ -686,10 +848,17 @@ fn hire_sheet(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, h: &Hire) 
     soft(ui, "It's also told to ask before deleting anything and to say when it's unsure. You can change everything about it later on Home.");
     ui.add_space(10.0);
     let ok = !st.hire.0.trim().is_empty() && !st.hire.1.trim().is_empty();
-    go(ui, "Add to the team", ok) && {
-        let (name, job, told) = st.hire.clone();
-        fill(app, p, h, Fill::Create { name, job, told })
+    let full = p.over_by(1) > 0;
+    let word = if full { "Pick who steps aside".to_string() } else if ok { format!("Create {}", crate::truncate(st.hire.0.trim(), 24)) } else { "Create".into() };
+    if !go(ui, &word, ok) {
+        return false;
     }
+    if full {
+        st.sheet = Sheet::Aside(h.id);
+        return false;
+    }
+    let (name, job, told) = st.hire.clone();
+    create(app, p, &[(h.id, name, job, told)], &[])
 }
 
 fn cover_sheet(ui: &mut Ui, app: &mut App, p: &Project, h: &Hire) -> bool {
@@ -698,6 +867,9 @@ fn cover_sheet(ui: &mut Ui, app: &mut App, p: &Project, h: &Hire) -> bool {
     let list: Vec<(u64, String)> = app.agents.iter().filter(|a| !a.archived && a.provider.is_real() && a.id != p.chief && (!full || p.member(a.id).is_some())).map(|a| (a.id, a.role.clone())).collect();
     if list.is_empty() {
         soft(ui, "There's nobody else yet.");
+    }
+    if full {
+        soft(ui, "The team is full, so these are the ones already on it.");
     }
     let mut got = None;
     for (a, role) in list {
@@ -1131,6 +1303,7 @@ fn sheet_body(ui: &mut Ui, app: &mut App, st: &mut Page, p: Option<&Project>) ->
         (Sheet::Line(n), Some(p)) if p.item(n).is_some() => done = line_sheet(ui, app, st, p, p.item(n).unwrap()),
         (Sheet::Hire(id), Some(p)) => done = p.hires.iter().find(|h| h.id == id).is_none_or(|h| hire_sheet(ui, app, st, p, h)),
         (Sheet::Cover(id), Some(p)) => done = p.hires.iter().find(|h| h.id == id).is_none_or(|h| cover_sheet(ui, app, p, h)),
+        (Sheet::Aside(id), Some(p)) => done = p.hires.iter().find(|h| h.id == id).is_none_or(|h| aside_sheet(ui, app, st, p, h)),
         (Sheet::Bird(a), Some(p)) => done = bird_sheet(ui, app, st, p, a),
         _ => done = true,
     }

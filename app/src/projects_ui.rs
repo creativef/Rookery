@@ -62,6 +62,8 @@ pub enum Sheet {
     Hire(u64),
     /// Pick someone the person has for a missing skill.
     Cover(u64),
+    /// The team is full: pick who makes room for a drafted agent.
+    Aside(u64),
 }
 
 #[derive(Clone)]
@@ -103,6 +105,8 @@ pub struct Page {
     pub text: String,
     /// The drafted agent being changed: its name, job and instructions.
     pub hire: (String, String, String),
+    /// Drafted agents whose lines (false) or instructions (true) are open.
+    pub unfolded: HashSet<(u64, bool)>,
     pub usd: f64,
     pub held: Vec<PathBuf>,
     /// Which three houses the street shows.
@@ -1330,7 +1334,7 @@ fn plan_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
     });
     foot(ui, &key, |ui| {
         hairline(ui);
-        let words = if !p.hires.is_empty() { "Someone is missing. Choose who, under Team.".to_string() } else if stop { "The team has a gap.".to_string() } else { format!("{n} things to prove, {}, up to {}", plural(p.team.len() + 1, "agent", "agents"), usd(p.max_usd)) };
+        let words = if !p.hires.is_empty() { if p.hires.len() == 1 { format!("{chief} wants a new agent. Decide under Team.") } else { format!("{chief} wants {} new agents. Decide under Team.", p.hires.len()) } } else if stop { "The team has a gap.".to_string() } else { format!("{n} things to prove, {}, up to {}", plural(p.team.len() + 1, "agent", "agents"), usd(p.max_usd)) };
         let col = if stop { EMBER() } else { FOG() };
         let beside = ui.available_width() - strong_width(ui, "Approve and start", 15.5) - strong_width(ui, "Ask for changes", 15.5) > ts(130.0) + 110.0;
         if !beside {
@@ -1459,9 +1463,7 @@ fn plan_team(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, gaps: &[(bo
     let chief = app.name_of(p.chief);
     let full = p.team.len() + 1 >= TEAM_MAX;
     let mut edit = None;
-    for h in &p.hires {
-        crate::projects_board::hire_card(ui, app, st, p, h);
-    }
+    crate::projects_board::hire_cards(ui, app, st, p);
     // a missing skill comes first: filling it may close the gap too
     for (_, words) in gaps.iter().filter(|_| p.hires.is_empty()) {
         let test = words.contains("test");

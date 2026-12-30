@@ -222,7 +222,8 @@ fn a_missing_agent_is_made_changed_first_or_covered_from_the_team_tab() {
     h.press("Edit first");
     assert!(matches!(h.page().sheet, Sheet::Hire(_)));
     h.write("Name of the new agent", "Miss ");
-    h.press("Add to the team");
+    let word = format!("Create {}", h.page().hire.0.trim());
+    h.press(&word);
     assert_eq!(h.app.agents.len(), n + 1);
     let a = h.app.agents.last().unwrap();
     assert!(a.name.contains("Miss") && a.name.contains("Fennel"), "{}", a.name);
@@ -233,7 +234,7 @@ fn a_missing_agent_is_made_changed_first_or_covered_from_the_team_tab() {
     assert!(h.p().state == State::Running);
 
     let mut h = Hand::on("project-hire");
-    h.press("Create and add");
+    h.press("Create Fennel");
     assert!(h.app.agents.len() == n + 1 && h.p().hires.is_empty() && h.app.tab == Tab_::Projects);
 
     let mut h = Hand::on("project-hire");
@@ -246,4 +247,73 @@ fn a_missing_agent_is_made_changed_first_or_covered_from_the_team_tab() {
     let mut h = Hand::on("project-hire");
     h.press("Go without");
     assert!(h.app.agents.len() == n && h.p().hires.is_empty() && h.p().item(7).unwrap().without);
+}
+
+/// A made-up agent on the team, by name.
+fn on_team(h: &Hand, name: &str) -> bool {
+    h.app.agents.iter().any(|a| a.name == name && h.p().member(a.id).is_some())
+}
+
+#[test]
+fn create_is_on_every_card_and_a_full_team_asks_who_steps_aside() {
+    let mut h = Hand::on("project-plan-hires");
+    h.size.y = 3000.0;
+    let n = h.app.agents.len();
+    for name in ["Fennel", "Sorrel", "Clover"] {
+        assert!(h.find(&format!("Create {name}")).is_some(), "{name} can be created, full or not");
+    }
+    h.press("Create Fennel");
+    assert!(matches!(h.page().sheet, Sheet::Aside(611)) && h.app.agents.len() == n, "nothing is made before the choice");
+    assert!(h.find("Wren: Tests 1").is_none(), "the only tester can't be picked");
+    // the suggestion is the one with nothing to do
+    let lark = h.app.agents.iter().find(|a| a.name == "Lark").unwrap().id;
+    assert_eq!(h.p().leavers(&h.p().hires[..1])[0].0.agent, lark);
+    h.press("Lark: Has nothing");
+    assert!(h.page().sheet == Sheet::None && h.app.agents.len() == n + 1);
+    assert!(on_team(&h, "Fennel") && !on_team(&h, "Lark") && on_team(&h, "Wren"));
+    assert!(h.app.agents.iter().any(|a| a.id == lark && !a.archived), "Lark is still in Rookery");
+    assert_eq!((h.p().team.len() + 1, h.p().hires.len()), (TEAM_MAX, 2));
+    assert!(h.p().gaps().is_empty(), "{:?}", h.p().gaps());
+
+    // the same from "Edit first", with the words as they were changed
+    h.press("Edit first");
+    h.write("Name of the new agent", "Miss ");
+    h.press("Pick who steps aside");
+    h.press("Quill: Has nothing");
+    assert!(h.app.agents.last().unwrap().name.contains("Miss") && h.p().hires.len() == 1 && !on_team(&h, "Quill"));
+}
+
+#[test]
+fn create_all_makes_them_in_one_go_with_and_without_room() {
+    let mut h = Hand::on("project-plan-hires-room");
+    h.size.y = 2600.0;
+    let n = h.app.agents.len();
+    h.press("Create both");
+    assert!(h.app.agents.len() == n + 2 && h.p().hires.is_empty() && h.p().team.len() == 4);
+    assert!(on_team(&h, "Fennel") && on_team(&h, "Sorrel") && on_team(&h, "Tansy") && on_team(&h, "Wren"));
+
+    for view in ["project-plan-hires", "project-hires"] {
+        let mut h = Hand::on(view);
+        h.size.y = 3000.0;
+        h.press("Create all 3 and swap");
+        assert!(h.app.agents.len() == n + 3 && h.p().hires.is_empty(), "{view}");
+        assert_eq!(h.p().team.len() + 1, TEAM_MAX);
+        assert!(on_team(&h, "Fennel") && on_team(&h, "Sorrel") && on_team(&h, "Clover") && on_team(&h, "Wren"), "{view}: the tester stays");
+        assert!(h.p().gaps().is_empty(), "{view}: {:?}", h.p().gaps());
+        if view == "project-plan-hires" {
+            h.press("Approve and start");
+            assert!(h.p().state == State::Running);
+        }
+    }
+}
+
+#[test]
+fn the_lines_and_the_instructions_open_on_the_card() {
+    let mut h = Hand::on("project-plan-hires");
+    h.size.y = 3000.0;
+    h.press("Show the lines that need Sorrel");
+    h.press("Read its instructions: Sorrel");
+    assert!(h.page().unfolded.contains(&(612, false)) && h.page().unfolded.contains(&(612, true)) && h.page().unfolded.len() == 2);
+    h.press("Hide the lines that need Sorrel");
+    assert!(!h.page().unfolded.contains(&(612, false)));
 }

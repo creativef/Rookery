@@ -764,6 +764,84 @@ impl Project {
         self.settle_team();
     }
 
+    /// How many lines still to be proven someone builds, and tests.
+    pub fn lines_of(&self, agent: u64) -> (usize, usize) {
+        let open = || self.items.iter().filter(|i| !matches!(i.st, St::Proven | St::LeftOut));
+        (open().filter(|i| i.builder == agent && !i.full).count(), open().filter(|i| i.tester == agent && !i.judge).count())
+    }
+
+    /// Someone on the team who has no line at all, and wasn't the person's pick.
+    pub fn drop_idle(&mut self) {
+        let idle: Vec<u64> = self.team.iter().filter(|m| !m.mine && self.lines_of(m.agent) == (0, 0)).map(|m| m.agent).collect();
+        self.team.retain(|m| !idle.contains(&m.agent));
+        self.settle_team();
+    }
+
+    /// How many have to step aside before this many can join.
+    pub fn over_by(&self, joining: usize) -> usize {
+        (self.team.len() + 1 + joining).saturating_sub(TEAM_MAX)
+    }
+
+    /// The team and its lines with these drafts on it and `out` off it. Only
+    /// what's needed to see who does what: no words, nothing to save.
+    fn trial(&self, joining: &[Hire], out: &[u64]) -> Project {
+        let mut p = Project::blank(self.id, "", "", self.chief);
+        p.team = self.team.iter().filter(|m| !out.contains(&m.agent)).cloned().collect();
+        p.items = self.items.iter().filter(|i| i.st != St::LeftOut).map(|i| Item { n: i.n, builder: i.builder, tester: i.tester, by: i.by.clone(), st: i.st, judge: i.judge, full: i.full, ..Default::default() }).collect();
+        for (k, h) in joining.iter().enumerate() {
+            p.fill(h, u64::MAX - k as u64);
+        }
+        p.settle_team();
+        p
+    }
+
+    /// Lines nobody could build, or nobody could test. A proven one counts
+    /// too: it may have to be tested again.
+    fn uncovered(mut self) -> usize {
+        self.items.iter_mut().for_each(|i| i.st = St::Todo);
+        self.settle_team();
+        self.items.iter().filter(|i| i.builder == 0 || (i.tester == 0 && !i.judge)).count()
+    }
+
+    /// Whether these can step aside for the drafts. Nobody leaves in the
+    /// middle of a step, and never the last who can test or build a line.
+    pub fn can_leave(&self, joining: &[Hire], out: &[u64]) -> bool {
+        let there = out.iter().all(|a| *a != self.chief && self.member(*a).is_some());
+        let busy = self.work_job.as_ref().is_some_and(|j| out.contains(&j.agent));
+        there && !busy && self.trial(joining, out).uncovered() <= self.trial(joining, &[]).uncovered()
+    }
+
+    /// Everyone who could step aside for these drafts, the best choice first:
+    /// not the person's own picks, then whoever has the fewest lines left, then
+    /// whoever has the fewest now.
+    /// Each with the lines it would still build and test, and whether it can.
+    pub fn leavers(&self, joining: &[Hire]) -> Vec<(Member, (usize, usize), bool)> {
+        let then = self.trial(joining, &[]);
+        let mut v: Vec<_> = self.team.iter().map(|m| (m.clone(), then.lines_of(m.agent), self.can_leave(joining, &[m.agent]))).collect();
+        let now = |a: u64| self.lines_of(a).0 + self.lines_of(a).1;
+        v.sort_by_key(|(m, (b, t), ok)| (!ok, m.mine, b + t, now(m.agent)));
+        v
+    }
+
+    /// Who steps aside so all of these fit: nobody when there's room, None
+    /// when it can't be done.
+    pub fn who_leaves(&self, joining: &[Hire]) -> Option<Vec<u64>> {
+        let n = self.over_by(joining.len());
+        if n == 0 {
+            return Some(Vec::new());
+        }
+        let all = self.leavers(joining);
+        // six at most on a team, so there are never many ways to choose
+        if n > all.len() || all.len() > TEAM_MAX {
+            return None;
+        }
+        let ways = (0..1u32 << all.len()).filter(|w| w.count_ones() as usize == n);
+        let picked = |w: u32| (0..all.len()).filter(move |k| w & (1 << k) != 0);
+        let mut ways: Vec<u32> = ways.collect();
+        ways.sort_by_key(|w| (picked(*w).filter(|k| all[*k].0.mine).count(), picked(*w).map(|k| all[k].1 .0 + all[k].1 .1).sum::<usize>(), picked(*w).sum::<usize>()));
+        ways.into_iter().map(|w| picked(w).map(|k| all[k].0.agent).collect::<Vec<_>>()).find(|out| self.can_leave(joining, out))
+    }
+
     /// A line is off the list: a skill only it needed isn't missing any more.
     pub fn no_longer_needs(&mut self, n: u32) {
         self.hires.retain_mut(|h| {

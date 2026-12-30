@@ -782,3 +782,160 @@ fn a_project_saved_before_missing_skills_still_opens() {
     let p: Project = serde_json::from_value(v).unwrap();
     assert!(p.hires.is_empty() && p.items.len() == 3);
 }
+
+fn draft(id: u64, name: &str, items: &[u32]) -> Hire {
+    Hire { id, skill: format!("do what {name} does"), items: items.to_vec(), name: name.into(), job: "Does it".into(), builds: true, ..Default::default() }
+}
+
+/// A planned project with a full team: builders 11 to 14 (12 with nothing to
+/// do) and one tester, 15.
+fn full_house() -> Project {
+    let mut p = Project::blank(1, "Mug shop", "A shop", 10);
+    p.state = State::Plan;
+    p.team = (11..=15).map(|a| Member { agent: a, job: "x".into(), builds: a != 15, tests: a == 15, mine: false }).collect();
+    p.items = [11, 11, 11, 13, 13, 14].iter().enumerate().map(|(k, b)| Item { n: k as u32 + 1, text: "x".into(), builder: *b, tester: 15, ..Default::default() }).collect();
+    p.items.push(Item { n: 7, text: "One full run".into(), full: true, builder: 11, tester: 15, ..Default::default() });
+    p
+}
+
+#[test]
+fn the_ones_with_the_least_to_do_step_aside_and_your_own_picks_come_last() {
+    let mut p = full_house();
+    let h = [draft(1, "A", &[4]), draft(2, "B", &[]), draft(3, "C", &[])];
+    let order = |p: &Project, h: &[Hire]| p.leavers(h).iter().map(|l| (l.0.agent, l.2)).collect::<Vec<_>>();
+    assert_eq!(order(&p, &h[..1]), [(12, true), (14, true), (13, true), (11, true), (15, false)]);
+    assert_eq!(p.who_leaves(&h[..1]), Some(vec![12]));
+    // 13 and 14 would each have one line left, and 14 has fewer now
+    p.team[1].mine = true;
+    assert_eq!(p.who_leaves(&h[..1]), Some(vec![14]), "not your pick, though it has nothing to do");
+    let mut out = p.who_leaves(&h).unwrap();
+    out.sort_unstable();
+    assert_eq!(out, [11, 13, 14], "still not your pick, nor the tester");
+    // room enough: nobody has to
+    p.team.truncate(2);
+    assert_eq!(p.who_leaves(&h[..1]), Some(Vec::new()));
+}
+
+#[test]
+fn the_last_tester_never_steps_aside_unless_the_new_one_tests() {
+    let mut p = full_house();
+    p.team.iter_mut().for_each(|m| m.mine = m.agent != 15);
+    let mut h = draft(1, "A", &[1]);
+    assert!(!p.can_leave(&[h.clone()], &[15]));
+    assert_ne!(p.who_leaves(&[h.clone()]), Some(vec![15]), "even when all the others are your picks");
+    // five drafts would leave nobody who tests
+    let five: Vec<Hire> = (0..5).map(|k| draft(k, "A", &[])).collect();
+    assert_eq!(p.who_leaves(&five), None);
+    // a new tester can take over
+    (h.builds, h.tests) = (false, true);
+    h.items = vec![1, 2, 3, 4, 5, 6, 7];
+    assert!(p.can_leave(&[h], &[15]));
+    // a tester who built the only line the other one would have to test
+    let mut p = full_house();
+    p.team[0].tests = true;
+    p.items[0].by = vec![11];
+    p.items[0].st = St::Proven;
+    assert!(!p.can_leave(&[draft(1, "A", &[])], &[15]), "a proven line may need another test");
+    // nor does anyone leave in the middle of a step, nor the chief
+    let mut p = full_house();
+    p.work_job = Some(Job { qid: 1, agent: 12, kind: JobKind::Build(1), at: 0, steps: Vec::new(), refused: Vec::new(), runs: Vec::new(), grants: Vec::new(), heard: 0 });
+    assert!(!p.can_leave(&[], &[12]) && !p.can_leave(&[], &[10]) && p.can_leave(&[], &[13]));
+}
+
+#[test]
+fn a_swap_happens_whole_or_not_at_all() {
+    let mut t = team("swap");
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.chief_says(id, "{\"questions\": []}");
+    plan_missing(&mut t, id);
+    let (n, h) = (t.app.agents.len(), t.p(id).hires[0].clone());
+    let make = vec![(h.id, h.name.clone(), h.job.clone(), h.told.clone())];
+    let p = t.app.projects.get_mut(id).unwrap();
+    while p.team.len() + 1 < TEAM_MAX {
+        p.team.push(Member { agent: 5000 + p.team.len() as u64, job: "x".into(), builds: true, tests: false, mine: false });
+    }
+    let was = t.p(id).team.clone();
+    assert!(t.app.create_hires(id, &make, &[]).is_err(), "full");
+    assert!(t.app.create_hires(id, &make, &[t.test]).is_err(), "the last tester");
+    assert!(t.app.create_hires(id, &[(h.id, " ".into(), "x".into(), String::new())], &[5002]).is_err(), "no name");
+    assert_eq!((t.app.agents.len(), &t.p(id).team, t.p(id).hires.len()), (n, &was, 1), "nothing changed");
+    // a plan that was saved and opened again takes the swap all the same
+    let kept: Project = serde_json::from_str(&serde_json::to_string(t.p(id)).unwrap()).unwrap();
+    assert_eq!(kept.who_leaves(&kept.hires), Some(vec![5002]));
+    *t.app.projects.get_mut(id).unwrap() = kept;
+    t.app.create_hires(id, &make, &[5002]).unwrap();
+    let new = t.app.agents.last().unwrap().id;
+    let p = t.p(id);
+    assert!(p.member(new).is_some() && p.member(5002).is_none() && p.team.len() + 1 == TEAM_MAX);
+    assert_eq!((p.item(2).unwrap().builder, p.item(2).unwrap().tester), (new, t.test));
+    // pressed twice: still one agent, and nobody else leaves
+    t.app.create_hires(id, &make, &[5003]).unwrap();
+    assert!(t.app.agents.len() == n + 1 && t.p(id).member(5003).is_some());
+}
+
+#[test]
+fn a_plan_keeps_only_who_has_a_line_and_your_picks_and_knows_the_size() {
+    let mut t = team("idle");
+    let spare = t.app.agents[3].id;
+    t.app.agents[3].provider = Provider::Claude;
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.chief_says(id, "{\"questions\": []}");
+    let j = t.p(id).chief_job.clone().unwrap();
+    let asked = t.app.agent_by_id(t.chief).unwrap().prompts[&j.qid].clone();
+    assert!(asked.contains("At most 5 of them, because a team is 6 with you") && asked.contains("together are at most 5"), "{asked}");
+    let (b, te, s) = (t.h(t.build), t.h(t.test), t.h(spare));
+    let film2 = FILM.replace("edit video", "record sound");
+    let plan = format!("{{\"items\": [{{\"text\": \"The page opens\", \"builder\": \"{b}\", \"tester\": \"{te}\"}}, {{\"text\": \"Each mug has a film\", \"builder\": \"{b}\", \"tester\": \"{te}\"}}], \"team\": [{{\"agent\": \"{b}\", \"job\": \"Builds\", \"builds\": true}}, {{\"agent\": \"{te}\", \"job\": \"Tests\", \"tests\": true}}, {{\"agent\": \"{s}\", \"job\": \"Helps\", \"builds\": true}}], \"missing\": [{FILM}, {film2}]}}");
+    t.chief_says(id, &plan);
+    assert!(t.p(id).member(spare).is_none(), "it had nothing to do");
+    assert!(t.p(id).member(t.build).is_some() && t.p(id).member(t.test).is_some());
+    // the same agent drafted twice is one agent with both skills
+    assert_eq!(t.p(id).hires.len(), 1);
+    assert_eq!(t.p(id).hires[0].skill, "edit video and record sound");
+    // someone the person wanted stays, also without a line
+    t.app.projects.get_mut(id).unwrap().team.push(Member { agent: spare, job: "Helps".into(), builds: true, tests: false, mine: true });
+    t.app.replan(id, "Again");
+    t.chief_says(id, &plan);
+    assert!(t.p(id).member(spare).is_some_and(|m| m.mine));
+}
+
+#[test]
+fn a_full_team_swaps_halfway_and_a_line_tested_by_someone_who_left_is_tested_again() {
+    let mut t = team("swapmid");
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    t.app.approve_project(id).unwrap();
+    t.app.tick_projects();
+    t.builds(id, 1, &[("work/index.html", "x")]);
+    t.tests_ok(id, 1);
+    t.app.project_say(id, "Add a film of each mug");
+    t.app.pause_project(id);
+    if let Some(j) = t.p(id).work_job.clone() {
+        t.app.stop_step_now(id);
+        assert!(t.p(id).work_job.is_none(), "{j:?}");
+    }
+    t.app.tick_projects();
+    let j = t.p(id).chief_job.clone().unwrap();
+    let asked = t.app.agent_by_id(t.chief).unwrap().prompts[&j.qid].clone();
+    assert!(asked.contains("A team is 6 at most") && asked.contains("There are 3 free places now"), "{asked}");
+    t.chief_says(id, "{\"reply\": \"I can.\", \"change\": {\"why\": \"Films\", \"add\": [{\"text\": \"Each mug has a film\"}]}, \"missing\": [{\"skill\": \"edit video\", \"new\": [1], \"name\": \"Fennel\", \"job\": \"Cuts films\", \"builds\": true}]}");
+    t.app.answer_change(id, true);
+    // a second tester and two more, so it's full and the first tester can go
+    let second = t.app.agents[3].id;
+    t.app.agents[3].provider = Provider::Claude;
+    let p = t.app.projects.get_mut(id).unwrap();
+    p.team.push(Member { agent: second, job: "Tests too".into(), builds: false, tests: true, mine: true });
+    p.team.push(Member { agent: t.chief + 9000, job: "x".into(), builds: true, tests: false, mine: true });
+    p.team.push(Member { agent: t.chief + 9001, job: "x".into(), builds: true, tests: false, mine: true });
+    let h = t.p(id).hires[0].clone();
+    t.app.create_hires(id, &[(h.id, h.name, h.job, h.told)], &[t.test]).unwrap();
+    assert!(t.p(id).talk.iter().any(|l| l.text.contains("stepped aside for Fennel")));
+    assert_eq!(t.p(id).item(1).unwrap().tester, t.test, "what's proven keeps its record");
+    // everything else done: the proven line is tested again, by someone there
+    t.app.projects.get_mut(id).unwrap().items.iter_mut().filter(|x| x.n != 1).for_each(|x| x.st = St::LeftOut);
+    t.app.test_again(id, Some(1));
+    t.app.resume_project(id);
+    t.app.tick_projects();
+    let j = t.p(id).work_job.clone().expect("a test starts");
+    assert_eq!((j.kind, j.agent), (JobKind::Test(1), second));
+}

@@ -190,11 +190,12 @@ impl App {
         };
         p.state = State::Planning;
         let prompt = format!(
-            "{RULES}\n\nYou are the chief of staff for this project. Write the plan. The person reads it and approves it before anyone starts. You don't build or test anything yourself.\n\nThe goal, in the person's words:\n{goal}\n{known}\n{given}\n\nWho there is. {team_rule} At most {max} agents.\n{who}\n{old}\nHow it works, so plan for it:\n- \"items\" is the list of what must be true when it's finished, in plain words the person would use. Each is something one agent can make in one go, and another can try out and see working or not. 3 to {items} items, in the order they should be made. The last is one full run from start to finish, by someone using the whole thing.\n- Vague wishes (\"nice\", \"fast\", \"professional\") become something that can be checked, with a number or a clear yes or no. What only the person can judge, such as taste, gets \"judge\": true.\n- \"test\" says exactly what the tester does and what they must see. Testing means using the thing: running it, opening it, sending it something. Set \"by_reading\": true only when reading really is the test, such as proofreading.\n- Whoever builds an item can't test it. Pick testers who are careful, and say who builds and who tests.\n- \"after\" lists the numbers of the items it can't start without. Leave out what isn't really needed, so work can go on elsewhere.\n- Mark one item \"early\": true: the first point where the person could open the thing and try it.\n- \"yours\" is only what the agents truly can't do: accounts, payments, keys, signing, a choice that's the person's to make. Give exact steps they can follow, how long it takes, and which items it holds up. A payment or anything live is tested in test mode only.\n- Everything the team makes goes in {work}.\n- Compare the work with what the agents are for. When an item needs a skill none of them has, don't quietly give it to someone unsuited: put the skill in \"missing\", with the items that need it and a draft of an agent who has it. The person decides whether to make that agent, use someone they have, or go without. Still name the closest agent on the item, in case they go without. Leave \"missing\" empty when the agents there can do it all.\n\nReply with only this JSON:\n{{\"items\": [{{\"text\": \"...\", \"test\": \"...\", \"by_reading\": false, \"judge\": false, \"early\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"team\": [{{\"agent\": \"@handle\", \"job\": \"what they do here, in under 10 words\", \"builds\": true, \"tests\": false}}], \"yours\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 10, \"holds_up\": [2]}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
+            "{RULES}\n\nYou are the chief of staff for this project. Write the plan. The person reads it and approves it before anyone starts. You don't build or test anything yourself.\n\nThe goal, in the person's words:\n{goal}\n{known}\n{given}\n\nWho there is. {team_rule} At most {max} of them, because a team is {six} with you, and every agent you draft in \"missing\" takes one of those {max} places too.\n{who}\n{old}\nHow it works, so plan for it:\n- \"items\" is the list of what must be true when it's finished, in plain words the person would use. Each is something one agent can make in one go, and another can try out and see working or not. 3 to {items} items, in the order they should be made. The last is one full run from start to finish, by someone using the whole thing.\n- Vague wishes (\"nice\", \"fast\", \"professional\") become something that can be checked, with a number or a clear yes or no. What only the person can judge, such as taste, gets \"judge\": true.\n- \"test\" says exactly what the tester does and what they must see. Testing means using the thing: running it, opening it, sending it something. Set \"by_reading\": true only when reading really is the test, such as proofreading.\n- Whoever builds an item can't test it. Pick testers who are careful, and say who builds and who tests.\n- Everyone in \"team\" builds or tests at least one item. Leave out anyone who'd have nothing to do.\n- \"after\" lists the numbers of the items it can't start without. Leave out what isn't really needed, so work can go on elsewhere.\n- Mark one item \"early\": true: the first point where the person could open the thing and try it.\n- \"yours\" is only what the agents truly can't do: accounts, payments, keys, signing, a choice that's the person's to make. Give exact steps they can follow, how long it takes, and which items it holds up. A payment or anything live is tested in test mode only.\n- Everything the team makes goes in {work}.\n- Compare the work with what the agents are for. When an item needs a skill none of them has, don't quietly give it to someone unsuited: put the skill in \"missing\", with the items that need it and a draft of an agent who has it. The person decides whether to make that agent, use someone they have, or go without. Draft as few as you can: when one agent could have two of the missing skills, draft one agent for both. The team you list and your drafts together are at most {max}, and somebody has to be left to test. Still name the closest agent on the item, in case they go without, and pick one who's on the team anyway. Leave \"missing\" empty when the agents there can do it all.\n\nReply with only this JSON:\n{{\"items\": [{{\"text\": \"...\", \"test\": \"...\", \"by_reading\": false, \"judge\": false, \"early\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"team\": [{{\"agent\": \"@handle\", \"job\": \"what they do here, in under 10 words\", \"builds\": true, \"tests\": false}}], \"yours\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 10, \"holds_up\": [2]}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
             goal = crate::guard::quote(&p.goal),
             known = p.known(),
             given = p.given_list(),
             max = TEAM_MAX - 1,
+            six = TEAM_MAX,
             who = if who.is_empty() { "(nobody yet)".to_string() } else { who.join("\n") },
             items = ITEMS_MAX,
             work = if p.own_folder { "this folder, where it belongs".to_string() } else { "the work/ folder".to_string() },
@@ -277,7 +278,6 @@ impl App {
             }
         }
         team.sort_by_key(|m| !m.mine);
-        team.truncate(TEAM_MAX - 1);
         for m in &mut team {
             if m.job.trim().is_empty() {
                 m.job = match (m.builds, m.tests) {
@@ -294,6 +294,15 @@ impl App {
         p.team = team;
         p.yours = v["yours"].as_array().map(|a| a.iter().filter_map(yours_of).take(8).collect()).unwrap_or_default();
         p.settle_team();
+        // a place on the team is for someone with something to do
+        p.drop_idle();
+        while p.over_by(0) > 0 {
+            match p.leavers(&[]).into_iter().find(|l| l.2) {
+                Some((m, ..)) => p.team.retain(|x| x.agent != m.agent),
+                None => p.team.truncate(TEAM_MAX - 1),
+            }
+            p.settle_team();
+        }
         p.hires.clear();
         p.state = State::Plan;
         self.add_hires(i, hires_of(v));
@@ -558,7 +567,14 @@ impl App {
             let p = &mut self.projects.list[i];
             h.items.retain(|n| p.item(*n).is_some_and(|x| !matches!(x.st, St::Proven | St::LeftOut)));
             // two lines need the same skill: it's one question
-            if let Some(old) = p.hires.iter_mut().find(|o| o.skill.eq_ignore_ascii_case(&h.skill)) {
+            // and so is one agent drafted twice under the same name
+            if let Some(old) = p.hires.iter_mut().find(|o| o.skill.eq_ignore_ascii_case(&h.skill) || (!h.name.is_empty() && o.name.eq_ignore_ascii_case(&h.name))) {
+                if !old.skill.eq_ignore_ascii_case(&h.skill) {
+                    old.skill = format!("{} and {}", old.skill, h.skill);
+                    old.told = format!("{}\n\n{}", old.told, h.told).trim().to_string();
+                    old.builds |= h.builds;
+                    old.tests |= h.tests;
+                }
                 old.items.extend(h.items.into_iter().filter(|n| !old.items.contains(n)).collect::<Vec<_>>());
                 continue;
             }
@@ -574,9 +590,46 @@ impl App {
     fn hire_notice(&mut self, i: usize) {
         let p = &self.projects.list[i];
         let Some(h) = p.hires.last() else { return };
-        let (name, chief, words) = (p.name.clone(), p.chief, format!("Nobody here can {}.", h.skill));
+        let (name, chief, words) = (p.name.clone(), p.chief, format!("{} wants a new agent{}, because nobody here can {}. You decide.", self.name_of(p.chief), if h.name.is_empty() { String::new() } else { format!(", {}", h.name) }, h.skill));
         let who = self.agents.iter().position(|a| a.id == chief);
         self.project_notice(i, who, format!("{name} needs you"), &words);
+    }
+
+    /// The person's one yes to several things at once: these drafts are made,
+    /// and `out` steps aside for them. Either all of it happens or none.
+    pub fn create_hires(&mut self, id: u64, make: &[(u64, String, String, String)], out: &[u64]) -> Result<(), String> {
+        let i = self.pi(id).ok_or("That project is gone.")?;
+        let p = &self.projects.list[i];
+        // pressed twice, or settled meanwhile: nothing is left to do
+        let make: Vec<_> = make.iter().filter(|m| p.hires.iter().any(|h| h.id == m.0)).collect();
+        if make.is_empty() {
+            return Ok(());
+        }
+        if make.iter().any(|m| m.1.trim().is_empty() || m.2.trim().is_empty()) {
+            return Err("Give it a name and say what it does.".into());
+        }
+        let joining: Vec<Hire> = p.hires.iter().filter(|h| make.iter().any(|m| m.0 == h.id)).cloned().collect();
+        if p.over_by(joining.len()) > out.len() {
+            return Err("The team is full. Pick who steps aside first.".into());
+        }
+        if !out.is_empty() && !p.can_leave(&joining, out) {
+            return Err("They can't step aside right now: somebody has to be left to build and to test. Pick someone else.".into());
+        }
+        if !out.is_empty() {
+            let left = crate::mail::names_list(&out.iter().map(|a| self.name_of(*a)).collect::<Vec<_>>());
+            let new = crate::mail::names_list(&make.iter().map(|m| m.1.trim().to_string()).collect::<Vec<_>>());
+            let p = &mut self.projects.list[i];
+            p.team.retain(|m| !out.contains(&m.agent));
+            p.settle_team();
+            p.history.push((crate::mail::now_secs(), format!("{left} stepped aside for {new}")));
+            if p.state.started() {
+                p.log(format!("{left} stepped aside for {new}."));
+            }
+        }
+        for (hire, name, job, told) in make {
+            self.answer_hire(id, *hire, Fill::Create { name: name.clone(), job: job.clone(), told: told.clone() })?;
+        }
+        Ok(())
     }
 
     /// The person decided about a missing skill. Only this makes an agent.
@@ -585,7 +638,7 @@ impl App {
         let Some(h) = self.projects.list[i].hires.iter().find(|h| h.id == hire).cloned() else { return Ok(()) };
         let p = &self.projects.list[i];
         let full = p.team.len() + 1 >= TEAM_MAX;
-        let no_room = || Err("The house is full. Take someone off the team first, or use someone who's on it.".to_string());
+        let no_room = || Err("The team is full. Pick who steps aside first, or use someone who's on it.".to_string());
         let said = match what {
             Fill::Create { name, job, told } => {
                 if full {
@@ -768,10 +821,16 @@ impl App {
         let before: Vec<String> = p.talk[..from].iter().rev().take(8).rev().map(|l| format!("{}: {}", if l.who == 0 { "The person" } else { "You" }, crate::truncate(&l.text, 300))).collect();
         let learned = learned_part(p);
         let prompt = format!(
-            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. Otherwise leave \"missing\" empty.\n\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
+            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. A team is {six} at most, you included, and each agent you draft takes a place. There {left} now, and when it's full the person picks who steps aside. So draft as few as you can, and one agent for two skills when one could have both. Otherwise leave \"missing\" empty.\n\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
             self.digest(i),
             if before.is_empty() { "(nothing yet)".into() } else { before.join("\n") },
             crate::guard::quote(&new.join("\n\n")),
+            six = TEAM_MAX,
+            left = match TEAM_MAX.saturating_sub(p.team.len() + 1) {
+                0 => "are no free places".to_string(),
+                1 => "is 1 free place".into(),
+                n => format!("are {n} free places"),
+            },
         );
         self.chief_job(i, JobKind::Talk, prompt);
     }
@@ -1174,8 +1233,9 @@ impl App {
         // everyone who's needed is still here
         let p = &mut self.projects.list[i];
         let gone: Vec<u64> = p.team.iter().map(|m| m.agent).filter(|a| !self.agents.iter().any(|x| x.id == *a && !x.archived && x.provider.is_real())).collect();
-        if !gone.is_empty() {
-            p.team.retain(|m| !gone.contains(&m.agent));
+        p.team.retain(|m| !gone.contains(&m.agent));
+        // a proven line that lost its tick may still name someone who left
+        if !gone.is_empty() || p.item(n).is_some_and(|x| p.member(if test { x.tester } else { x.builder }).is_none()) {
             p.settle_team();
         }
         let Some(x) = p.item(n).cloned() else { return };
