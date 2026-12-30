@@ -1,0 +1,249 @@
+//! The Projects screens used as a person uses them: found by the names
+//! VoiceOver reads, pressed with the mouse, typed into with the keyboard.
+
+use egui::accesskit::{Node, Role};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+
+use crate::model::{App, Tab_};
+use crate::projects::*;
+use crate::projects_ui::{Sheet, Tab, View};
+
+struct Hand {
+    ctx: egui::Context,
+    app: App,
+    time: f64,
+    size: Vec2,
+}
+
+impl Hand {
+    fn on(view: &str) -> Hand {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        crate::theme::allow_relayout(&ctx);
+        ctx.enable_accesskit();
+        let dir = std::env::temp_dir().join(format!("rookery-hand-{view}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::project_files::TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.join("made")));
+        crate::changes::set_root(dir.join("snapshots"));
+        let mut app = App::demo();
+        app.onboarded = true;
+        crate::apply_view(&mut app, view);
+        let mut h = Hand { ctx, app, time: 0.0, size: Vec2::new(1440.0, 1000.0) };
+        h.run(vec![]);
+        h.run(vec![]);
+        h
+    }
+    fn raw(&mut self, input: egui::RawInput) -> Vec<Node> {
+        self.time += 0.3;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), ..input };
+        let app = &mut self.app;
+        let o = self.ctx.run(input, |ctx| crate::shell::shell(ctx, app));
+        o.platform_output.accesskit_update.unwrap().nodes.into_iter().map(|n| n.1).collect()
+    }
+    fn run(&mut self, events: Vec<Event>) -> Vec<Node> {
+        self.raw(egui::RawInput { events, ..Default::default() })
+    }
+    fn find(&mut self, name: &str) -> Option<Pos2> {
+        let n = self.run(vec![]);
+        let hit = |n: &&Node| n.role() != Role::Label;
+        let b = n.iter().filter(hit).find(|n| n.name() == Some(name)).or_else(|| n.iter().filter(hit).find(|n| n.name().is_some_and(|x| x.starts_with(name))))?.bounds()?;
+        Some(Pos2::new((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0))
+    }
+    fn press(&mut self, name: &str) {
+        let p = self.find(name).unwrap_or_else(|| panic!("nothing called \u{201c}{name}\u{201d} on screen"));
+        self.run(vec![Event::PointerMoved(p)]);
+        for pressed in [true, false] {
+            self.run(vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        self.run(vec![]);
+    }
+    fn write(&mut self, into: &str, text: &str) {
+        self.press(into);
+        self.run(vec![Event::Text(text.into())]);
+    }
+    fn key(&mut self, key: Key) {
+        self.run(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        self.run(vec![]);
+    }
+    fn page(&self) -> &crate::projects_ui::Page {
+        &self.app.projects.ui
+    }
+    fn p(&self) -> &Project {
+        &self.app.projects.list[0]
+    }
+}
+
+#[test]
+fn a_goal_typed_on_the_street_becomes_a_project_and_the_menu_leads_back() {
+    let mut h = Hand::on("projects-empty");
+    h.press("New project");
+    assert!(h.page().view == View::New);
+    // nothing starts without a goal
+    assert!(h.app.projects.list.is_empty());
+    h.write("The goal", "A page with my opening hours");
+    h.write("Project name", "Opening hours");
+    h.press("Continue");
+    assert_eq!(h.app.projects.list.len(), 1);
+    let id = h.p().id;
+    assert!(h.page().view == View::One(id), "it opens");
+    assert_eq!((h.p().name.as_str(), h.p().goal.as_str()), ("Opening hours", "A page with my opening hours"));
+    assert!(h.p().state == State::Reading && h.p().chief_job.is_some(), "the chief is at it");
+    h.press("Projects");
+    assert!(h.page().view == View::Street, "the menu goes back to the street");
+    h.press("Opening hours");
+    assert!(h.page().view == View::One(id), "the card opens it again");
+    h.press("Change the goal");
+    assert!(h.page().sheet == Sheet::Goal);
+    h.key(Key::Escape);
+    assert!(h.page().sheet == Sheet::None && h.page().view == View::One(id), "Esc closes the sheet, not the project");
+}
+
+#[test]
+fn a_plan_with_a_gap_cant_be_approved_until_its_filled() {
+    let mut h = Hand::on("project-plan-gap");
+    h.press("Add Wren");
+    assert!(h.p().gaps().iter().all(|g| !g.0), "filled");
+    h.press("Take Wren off the team");
+    assert!(h.p().gaps().iter().any(|g| g.0));
+    // the button is dimmed: pressing where it is does nothing
+    if h.find("Approve and start").is_some() {
+        h.press("Approve and start");
+    }
+    assert!(h.p().state == State::Plan, "not started");
+    h.press("Add Wren");
+    h.press("Approve and start");
+    assert!(h.p().state == State::Running, "{:?}", h.p().state);
+    assert!(h.p().items.iter().all(|i| i.judge || i.full || i.builder != i.tester));
+}
+
+#[test]
+fn lines_can_be_reworded_added_and_removed_before_approving() {
+    let mut h = Hand::on("project-plan");
+    let n = h.p().items.len();
+    h.write("Line 1", "Really: ");
+    assert!(h.p().items[0].text.contains("Really: "), "{}", h.p().items[0].text);
+    assert!(h.p().items[0].test.is_empty(), "the old test no longer fits the new words");
+    h.press("Remove: All 8 mugs");
+    assert!(h.p().items.len() == n - 1 && h.p().item(2).is_none());
+    h.size.y = 2200.0;
+    h.write("Add something it must do", "It works in the dark");
+    h.press("Add");
+    let new = h.p().items.iter().find(|i| i.text == "It works in the dark").expect("added").clone();
+    assert!(new.builder != 0 && new.tester != 0 && new.builder != new.tester);
+    assert!(h.p().items.last().unwrap().full, "the full run stays last");
+}
+
+#[test]
+fn a_question_is_answered_from_its_card_and_the_chief_gets_what_is_typed() {
+    let mut h = Hand::on("project-dash");
+    h.press("I've done this");
+    assert!(h.p().asks[0].answer.is_some(), "answered");
+    h.press("It's right");
+    assert!(h.p().item(11).unwrap().st == St::Proven, "you said so");
+    h.write("Message Juno", "Is it on time?");
+    h.key(Key::Enter);
+    assert!(h.p().talk.iter().any(|l| l.who == 0 && l.text == "Is it on time?"));
+    assert!(h.page().tab == Tab::Chief, "and the talk opens");
+    h.press("Done means");
+    h.press("Proven: The shop page");
+    assert!(h.page().sheet == Sheet::Line(1));
+    h.press("Test it again");
+    assert!(h.p().item(1).unwrap().st == St::Recheck, "the tick is gone until it's tested");
+    assert!(h.page().sheet == Sheet::None);
+}
+
+#[test]
+fn a_change_of_plan_waits_for_a_yes_and_no_keeps_the_plan() {
+    let mut h = Hand::on("project-change");
+    let before = h.p().items.clone();
+    h.press("No, keep the plan");
+    assert!(h.p().change.is_none() && h.p().items == before);
+    let mut h = Hand::on("project-change");
+    h.press("Yes, change it");
+    assert!(h.p().change.is_none());
+    assert!(h.p().items.iter().any(|i| i.text.starts_with("Gift wrapping")));
+    assert!(h.p().item(4).unwrap().st != St::Proven, "a reworded line has to be proven again");
+}
+
+#[test]
+fn out_of_money_goes_on_with_a_new_limit() {
+    let mut h = Hand::on("project-money");
+    h.press("Go on, up to");
+    assert!(h.p().state == State::Running && h.p().max_usd > 10.0);
+}
+
+#[test]
+fn dropped_files_are_added_and_keys_wait_for_a_yes() {
+    let mut h = Hand::on("project-new");
+    h.app.projects.ui.form.inputs.clear();
+    let dir = std::env::temp_dir().join(format!("rookery-drop-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("photos")).unwrap();
+    std::fs::write(dir.join("photos/a.png"), b"x").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
+    std::fs::write(dir.join("server.key"), b"secret").unwrap();
+    h.run(vec![Event::PointerMoved(Pos2::new(200.0, 300.0))]);
+    let drop = |n: &str| egui::DroppedFile { path: Some(dir.join(n)), ..Default::default() };
+    h.raw(egui::RawInput { dropped_files: vec![drop("photos"), drop("notes.txt"), drop("server.key")], ..Default::default() });
+    h.run(vec![]);
+    let names = |h: &Hand| h.page().form.inputs.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&h), ["photos", "notes.txt"]);
+    assert!(h.page().sheet == Sheet::Secret, "the key is held back");
+    h.press("Leave it out");
+    assert_eq!(names(&h).len(), 2);
+    h.size.y = 1800.0;
+    h.press("Remove notes.txt");
+    assert_eq!(names(&h), ["photos"]);
+    h.press("photos: Look only");
+    assert!(h.page().form.inputs[0].may_change);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_notification_opens_its_project_and_an_agents_program_is_never_started() {
+    let mut app = App::demo();
+    crate::projects_demo::view(&mut app, "projects");
+    app.tab = Tab_::Agents;
+    crate::projects_ui::open(&mut app, 703);
+    assert!(app.tab == Tab_::Projects && app.projects.ui.view == View::One(703));
+    for (f, shows) in [("work/index.html", true), ("report.pdf", true), ("work/run.sh", false), ("work/Shop.app", false), ("work/start.command", false), ("work/tool", false)] {
+        assert_eq!(crate::projects_board::only_shows(f), shows, "{f}");
+    }
+}
+
+#[test]
+fn a_missing_agent_is_made_changed_first_or_covered_from_the_team_tab() {
+    let mut h = Hand::on("project-plan-hire");
+    h.size.y = 2000.0;
+    let n = h.app.agents.len();
+    if h.find("Approve and start").is_some() {
+        h.press("Approve and start");
+    }
+    assert!(h.p().state == State::Plan, "not before you choose");
+    h.press("Edit first");
+    assert!(matches!(h.page().sheet, Sheet::Hire(_)));
+    h.write("Name of the new agent", "Miss ");
+    h.press("Add to the team");
+    assert_eq!(h.app.agents.len(), n + 1);
+    let a = h.app.agents.last().unwrap();
+    assert!(a.name.contains("Miss") && a.name.contains("Fennel"), "{}", a.name);
+    let id = a.id;
+    assert!(h.page().sheet == Sheet::None && h.app.tab == Tab_::Projects && h.p().hires.is_empty());
+    assert_eq!(h.p().item(7).unwrap().builder, id);
+    h.press("Approve and start");
+    assert!(h.p().state == State::Running);
+
+    let mut h = Hand::on("project-hire");
+    h.press("Create and add");
+    assert!(h.app.agents.len() == n + 1 && h.p().hires.is_empty() && h.app.tab == Tab_::Projects);
+
+    let mut h = Hand::on("project-hire");
+    h.press("Use someone I have");
+    h.press("Lark");
+    assert!(h.app.agents.len() == n && h.p().hires.is_empty() && h.page().sheet == Sheet::None);
+    let lark = h.app.agents.iter().find(|a| a.name == "Lark").unwrap().id;
+    assert!(h.p().member(lark).is_some());
+
+    let mut h = Hand::on("project-hire");
+    h.press("Go without");
+    assert!(h.app.agents.len() == n && h.p().hires.is_empty() && h.p().item(7).unwrap().without);
+}

@@ -1,0 +1,33 @@
+[package]
+name = "rookery"
+version = "1.0.0"
+edition = "2021"
+description = "Rookery - a local-first roost for many AI agents"
+
+[dependencies]
+eframe = "0.29"
+egui = "0.29"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+# Saving conversations as PDF: the font egui already ships, read with ttf-parser.
+ttf-parser = "0.25"
+epaint_default_fonts = "0.29"
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+rusqlite = "0.32"
+
+# API keys (OpenRouter, DeepSeek) live in the macOS Keychain, never in a file.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+# Reading the Mac's Reduce Motion setting (the same objc2 winit already uses).
+objc2 = "0.5"
+# Notification Centre callbacks (the same block2 objc2 0.5 already uses).
+block2 = "0.5"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

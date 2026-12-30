@@ -1,0 +1,22 @@
+{
+ "engines/claude.rs: pub fn args(": "32c4f66512c6741c",
+ "engines/claude.rs: pub const AGENT_TOOLS": "6d8ae6a7b6226493",
+ "engines/claude.rs: pub fn add_bridge(": "dd29bf1493df38d3",
+ "engines/claude.rs: pub fn add_brief(": "2aa529c1a3b7ebf1",
+ "engines/claude.rs: pub fn budget_args(": "bcb6ba88803130db",
+ "engines/claude.rs: pub fn mode(": "fa953e5ba2f3d780",
+ "engines/claude.rs: pub fn grant_for(": "f3be164d5ba53199",
+ "engines/claude.rs: pub fn spec(": "0167ccf6dcaf358a",
+ "engines/codex.rs: pub fn level_args(": "51b569165861311a",
+ "engines/codex.rs: pub fn args(": "d61a9b2e5bf4fdc0",
+ "engines/codex.rs: pub fn spec(": "5bf16e42b200b3af",
+ "engines/codex.rs: pub fn add_bridge(": "50049795bbd7adb6",
+ "engines/mod.rs: pub fn start(": "b95ad7f319919ee4",
+ "bridge.rs: pub fn claude_rules(": "071d57382bc0b7e1",
+ "bridge.rs: pub fn claude_config(": "4184958ddb96bb1f",
+ "bridge.rs: pub fn codex_overrides(": "b1486f783786a214",
+ "model/types.rs: pub enum Permission": "a81af9e5eb260f7b",
+ "model/types.rs: pub fn chosen_model(": "4b3f79d8191963c6",
+ "model/engine_run.rs: pub(crate) fn start_next_run(": "3aafc1d44a5d9e48",
+ "memory.rs: pub(crate) fn review_spec(": "d6adcfc36bf1c790"
+}

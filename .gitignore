@@ -1,0 +1,42 @@
+# Builds
+target/
+/app/dist/
+/app/dist-next/
+
+# Older copies and test evidence (large, local only)
+/backups/
+/checks/
+
+# Working data and session notes, not source
+/transcript.json
+/feed.json
+/usage.json
+/craft.json
+/inbox/
+/capture/
+/pinned/
+/investigation.cany/
+/reference/
+/.impeccable/
+/.gemini/
+/.claude/settings.local.json
+*.log
+
+# Notes on another app, kept local
+/app/MECHANICS.md
+/app/mechanics.json
+/docs/workflows-plan.md
+
+# Secrets
+.env*
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.mobileprovision
+*.keychain*
+
+# macOS
+.DS_Store
