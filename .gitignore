@@ -17,6 +17,7 @@ target/
 /pinned/
 /investigation.cany/
 /reference/
+/app/shots/
 /.impeccable/
 /.gemini/
 /.claude/settings.local.json
