@@ -91,7 +91,7 @@ fn shop(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.trials = trials(ids);
     let give = |name: &str, kind: InputKind, about: &str, used: &str| Input { name: name.into(), kind, from: format!("~/Desktop/{name}"), copy: format!("from-you/{name}"), about: about.into(), used_for: used.into(), may_change: false, before: String::new() };
     p.inputs = vec![give("mug-photos", InputKind::Folder, "24 pictures", "Pictures for the 8 mugs"), give("prices.xlsx", InputKind::File, "Spreadsheet, 18 KB", "Prices and stock"), give("brand-guide.pdf", InputKind::File, "PDF, 2.1 MB", "Colours and tone of voice")];
-    p.yours = vec![Yours { title: "Open an account with a payment company".into(), why: "Only you can sign for it.".into(), steps: steps(), minutes: 6, items: vec![6, 7, 10] }];
+    p.yours = vec![Yours { title: "Open an account with a payment company".into(), why: "Only you can sign for it.".into(), steps: steps(), minutes: 6, items: vec![6, 7, 10], wish: Wish::Give }];
     p.made = now - 5400;
     p.talk.push(Line { who: ids[0], at: now - 5000, text: "The plan is ready. I'd test with play money only, so nothing real is charged until you say so.".into() });
     p.heard = p.talk.len();
@@ -102,7 +102,7 @@ fn shop(app: &mut App, ids: &[u64], id: u64) -> Project {
 /// What was tried for the mug shop, all of it there.
 fn trials(ids: &[u64]) -> Vec<Trial> {
     let every: Vec<u32> = (1..=12).collect();
-    let t = |id: u64, agent: u64, need: Need, items: &[u32], why: &str| Trial { id, agent, need, items: items.to_vec(), found: Found::Worked, why: why.into(), at: 1, usd: 0.0, tokens: 0, pressed: false };
+    let t = |id: u64, agent: u64, need: Need, items: &[u32], why: &str| Trial { id, agent, need, items: items.to_vec(), found: Found::Worked, why: why.into(), at: 1, usd: 0.0, tokens: 0, late: false, pressed: false };
     vec![
         t(801, 0, Need::Folder, &every, "Rookery wrote a small file there, read it back and took it away again."),
         t(802, ids[1], Need::Engine, &[1, 3, 4, 5, 6, 7, 9, 10], "Juno wrote this plan on the same engine and model."),
@@ -149,8 +149,8 @@ fn under_way(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.item_mut(8).unwrap().by = vec![ids[3]];
     p.work_job = Some(Job { qid: 77, agent: ids[4], kind: JobKind::Test(8), at: now - 95, steps: vec![Step { what: "Ran".into(), detail: "node proof/send-orders.js".into(), done: true, ..Default::default() }], refused: Vec::new(), runs: Vec::new(), grants: Vec::new(), heard: 0 });
     p.asks = vec![
-        Ask { id: 501, kind: AskKind::Do, title: "Open an account with a payment company".into(), why: "Card payments need an account only you can sign for.".into(), steps: steps(), minutes: 6, items: vec![6], hold: false, at: now - 2400, agent: ids[1], answer: None, beside: false },
-        Ask { id: 502, kind: AskKind::Judge, title: "Does the page feel like your brand?".into(), why: "Kit used the green from your brand guide and your own words from the mug descriptions.".into(), steps: Vec::new(), minutes: 0, items: vec![11], hold: false, at: now - 900, agent: ids[2], answer: None, beside: false },
+        Ask { id: 501, kind: AskKind::Do, title: "Open an account with a payment company".into(), why: "Card payments need an account only you can sign for.".into(), steps: steps(), minutes: 6, items: vec![6], hold: false, at: now - 2400, agent: ids[1], answer: None, beside: false, wish: Wish::Do },
+        Ask { id: 502, kind: AskKind::Judge, title: "Does the page feel like your brand?".into(), why: "Kit used the green from your brand guide and your own words from the mug descriptions.".into(), steps: Vec::new(), minutes: 0, items: vec![11], hold: false, at: now - 900, agent: ids[2], answer: None, beside: false, wish: Wish::Do },
     ];
     p.item_mut(11).unwrap().st = St::Built;
     p.used = vec![Used { agent: ids[0], usd: 1.32, tokens: 0 }, Used { agent: ids[1], usd: 4.08, tokens: 0 }, Used { agent: ids[2], usd: 1.44, tokens: 0 }, Used { agent: ids[3], usd: 0.86, tokens: 0 }, Used { agent: ids[4], usd: 1.70, tokens: 0 }];
@@ -176,7 +176,7 @@ fn done(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.report = Some(Report {
         have: "A shop with your 8 mugs, a basket, card payment, order emails and refunds. Every order is written to orders.csv, which opens in Numbers. It runs with test money for now.".into(),
         untested: vec!["Many people buying at the same time.".into(), "Older phones, from before 2019.".into()],
-        left: vec![Yours { title: "Switch from test money to real money".into(), why: "I stopped here on purpose, because this charges real cards.".into(), steps: vec!["In Stripe, finish \u{201c}Activate your account\u{201d}.".into(), "Copy the live key.".into(), "Tell me here that it's ready, and I'll put it in and try one real order with you.".into()], minutes: 10, items: Vec::new() }],
+        left: vec![Yours { title: "Switch from test money to real money".into(), why: "I stopped here on purpose, because this charges real cards.".into(), steps: vec!["In Stripe, finish \u{201c}Activate your account\u{201d}.".into(), "Copy the live key.".into(), "Tell me here that it's ready, and I'll put it in and try one real order with you.".into()], minutes: 10, items: Vec::new(), wish: Wish::Do }],
         at: now - 240,
     });
     p.learned = vec!["Prices in prices.xlsx include tax.".into(), "The page builds with \u{201c}npm run build\u{201d} in work/.".into()];
@@ -245,6 +245,10 @@ pub const VIEWS: &[&str] = &[
     "project-plan-signin",
     "project-plan-trying",
     "project-plan-choose",
+    "project-plan-fit",
+    "project-look-tell",
+    "project-signin",
+    "project-signin-missed",
     "project-ahead",
     "project-stage-empty",
     "project-no-commands",
@@ -300,7 +304,7 @@ pub fn view(app: &mut App, v: &str) {
         x if x.starts_with("project-finished") => done(app, &ids, 701),
         _ => under_way(app, &ids, 701),
     };
-    let ask = |kind: AskKind, title: &str, why: &str, items: Vec<u32>| Ask { id: 503, kind, title: title.into(), why: why.into(), steps: Vec::new(), minutes: 0, items, hold: false, at: now - 60, agent: ids[1], answer: None, beside: false };
+    let ask = |kind: AskKind, title: &str, why: &str, items: Vec<u32>| Ask { id: 503, kind, title: title.into(), why: why.into(), steps: Vec::new(), minutes: 0, items, hold: false, at: now - 60, agent: ids[1], answer: None, beside: false, wish: Wish::Do };
     match v {
         "projects" => {
             p = under_way(app, &ids, 701);
@@ -417,6 +421,25 @@ pub fn view(app: &mut App, v: &str) {
                 p.commands_said = Some(false);
                 app.agents.iter_mut().filter(|a| a.id == ids[1]).for_each(|a| a.provider = Provider::Codex);
             }
+        }
+        "project-plan-fit" => {
+            page.plan = PlanTab::Team;
+            app.agents.iter_mut().filter(|a| a.id == ids[1]).for_each(|a| a.model = "claude-haiku-5-5".into());
+            app.agents.iter_mut().filter(|a| a.id == ids[4]).for_each(|a| a.role = "Researcher".into());
+            p.items[0].test = "Open https://example.com and compare the page with it at phone and computer width.".into();
+            app.agents.iter_mut().for_each(|a| a.web = false);
+        }
+        "project-look-tell" => p.asks = vec![Ask { wish: Wish::Look("The number under \u{201c}Payments today\u{201d}, and any red text".into()), steps: vec!["Open the payment company's page as you always do.".into(), "Go to Payments and look at today.".into()], minutes: 2, ..ask(AskKind::Do, "Look at today's payments", "Wren can't see your own account, and the test needs to know whether the order arrived.", vec![6]) }],
+        "project-signin" => {
+            p.asks.clear();
+            p.waiting = vec![Held { agent: ids[4], card: 1, kind: crate::browsing::AskKind::SignIn, site: "dashboard.stripe.com".into(), line: Some(8), until: now + 700 }];
+        }
+        "project-signin-missed" => {
+            p.asks.clear();
+            app.agents.iter_mut().filter(|a| a.id == ids[4]).for_each(|a| a.web = true);
+            p.trials[7].late = true;
+            p.trials[7].found = Found::Person;
+            p.trials[7].why = "Nobody signed in while it waited.".into();
         }
         "project-ahead" => page.sheet = Sheet::Ahead,
         "project-stage-empty" => {

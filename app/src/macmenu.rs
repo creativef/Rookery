@@ -502,10 +502,17 @@ pub fn install_once() {
     });
 }
 
+/// Everything that waits for the person, each once: a sign-in in a project is
+/// a card in its agent's chat and on the project's page.
+pub(crate) fn waiting_for_you(app: &App) -> usize {
+    let twice: usize = app.projects.list.iter().map(|p| p.waiting.len()).sum();
+    (app.needs_count() + app.projects.needs()).saturating_sub(twice)
+}
+
 /// What the Dock icon's badge says: cards waiting on you plus unread
 /// replies, nothing when there are none.
 pub fn badge_text(app: &App) -> String {
-    let n = app.needs_count() + app.projects.needs() + app.agents.iter().filter(|a| !a.archived).map(|a| a.unread as usize).sum::<usize>();
+    let n = waiting_for_you(app) + app.agents.iter().filter(|a| !a.archived).map(|a| a.unread as usize).sum::<usize>();
     match n {
         0 => String::new(),
         1..=99 => n.to_string(),

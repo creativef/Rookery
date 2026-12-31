@@ -23,6 +23,8 @@ pub enum Reply {
     TryAgain,
     GiveTo(u64),
     LeaveOut,
+    /// "I couldn't", with a reason if they gave one.
+    Couldnt,
 }
 
 /// What the person does about a skill nobody has.
@@ -54,7 +56,7 @@ const RULES: &str = "You work for the person in one of Rookery's projects. Stay 
 /// What no agent can do in a project, for whoever plans and tests.
 const CANT: &str = "What agents can't do here: open the browser's own pages (such as chrome://extensions) or add an extension to it, use the person's own browser, use other apps on this Mac, or sign in to anything themselves. An agent with a browser can call ask_person_to_sign_in: the person then signs in, in the agent's own browser window, and the agent carries on from there. Files they can always read and change in the folder; commands run only with the person's yes, which Rookery asks for once, with the plan. With that yes, a test script can start a browser of its own, add an extension there and try it on a stand-in page.";
 /// For everyone who builds or tests.
-const HONEST: &str = "Don't build on a guess about something outside this folder, such as how a website, a service or a file format is made. Look at the real thing. If you can't, say in \"made\" or \"problems\" what you couldn't check. Test data made from the same guess proves nothing.\nOnly ask the person for what no agent can do. Never ask them to change, fix, delete or write down work in this folder.";
+const HONEST: &str = "Don't build on a guess about something outside this folder, such as how a website, a service or a file format is made. Look at the real thing. If you can't, say in \"made\" or \"problems\" what you couldn't check. Test data made from the same guess proves nothing.\nOnly ask the person for what no agent can do. Never ask them to change, fix, delete or write down work in this folder. Say in \"kind\" what you need: \"do\" when doing it is enough, \"give\" for a key or a file, \"look\" when you need to know what they see, with the exact thing in \"tell\". When they couldn't do something, don't ask for it again: find another way.";
 
 /// How an answer names a missing skill (see `hires_of`).
 const MISSING: &str = "{\"skill\": \"words that fit after 'nobody here can', such as: edit video\", \"why\": \"what goes wrong without it\", \"items\": [4], \"name\": \"a short first name nobody here has\", \"job\": \"what this agent does, in one sentence that also fits other projects\", \"instructions\": \"how it should work and what it must watch for, in a few sentences\", \"builds\": true, \"tests\": false}";
@@ -182,7 +184,7 @@ impl App {
             .filter(|a| mode != Mode::Mine || picked.iter().any(|m| m.agent == a.id))
             .map(|a| {
                 let mine = if picked.iter().any(|m| m.agent == a.id) { " (the person wants them on it)" } else { "" };
-                format!("- @{}: {}, {} [{}]{mine}", a.handle.trim_start_matches('@'), a.name, crate::truncate(a.role.trim(), 120), if a.web { "has a browser for web pages" } else { "no browser" })
+                format!("- @{}: {}, {} [{}]{mine}", a.handle.trim_start_matches('@'), a.name, crate::truncate(a.role.trim(), 120), if a.web { format!("has a browser for web pages; runs on {}", self.runs_on(a.id)) } else { format!("no browser; runs on {}", self.runs_on(a.id)) })
             })
             .collect();
         let team_rule = match mode {
@@ -211,7 +213,7 @@ impl App {
         let prompt = format!(
             "{RULES}\n\nYou are the chief of staff for this project. Write the plan. The person reads it and approves it before anyone starts. You don't build or test anything yourself.\n\nThe goal, in the person's words:\n{goal}\n{known}\n{given}\n\nWho there is. {team_rule} At most {max} of them, because a team is {six} with you, and every agent you draft in \"missing\" takes one of those {max} places too.\n{who}\n{old}\nHow it works, so plan for it:\n- \"items\" is the list of what must be true when it's finished, in plain words the person would use. Each is something one agent can make in one go, and another can try out and see working or not. 3 to {items} items, in the order they should be made. One item is one thing: never several with \"and\", never a list of ten. The last is one full run from start to finish, by someone using the whole thing.\n- The work goes in stages, and nothing of a later stage starts until everything in the one before it is proven. Stage 1 is the smallest version that proves the hardest, riskiest part, on real content and as much of it as the person has: 1 to {first} items. If that can't work, nothing else matters, so don't start with what's easy. A later stage has {more} items at most. Give each item its \"stage\", and say in \"stages\" what each one proves, in under 12 words. A small project can be one stage.
 - Vague wishes (\"nice\", \"fast\", \"professional\") become something that can be checked, with a number or a clear yes or no. What only the person can judge, such as taste, gets \"judge\": true.\n- \"test\" says exactly what the tester does and what they must see. Testing means using the thing: running it, opening it, sending it something. Set \"by_reading\": true only when reading really is the test, such as proofreading.\n- {CANT} So write each \"test\" as something the tester you name can really do with that. What only the person can try, put in \"yours\" with exact steps, and give the item a test an agent can do as well. Test with as much as the person will really have, so more than fits on one screen or one page: a small sample hides what's missing.\n- When the work depends on something outside the folder, such as a live website, whoever builds it needs a browser to look at it.\n- List in \"needs\" what each agent needs to do its items, for building and for testing: the programs it starts, by their plain names; whether it needs its browser; the pages it has to open, and whether it must be signed in there; and the commands it has to run, such as the one that starts the tests. Rookery tries these before the person says yes, and asks once about commands. Leave out what nobody needs, and never put a key or password there.{commands}
-- Whoever builds an item can't test it. Pick testers who are careful, and say who builds and who tests.\n- Everyone in \"team\" builds or tests at least one item. Leave out anyone who'd have nothing to do.\n- \"after\" lists the numbers of the items it can't start without. Leave out what isn't really needed, so work can go on elsewhere.\n- Mark one item \"early\": true: the first point where the person could open the thing and try it.\n- \"yours\" is only what the agents truly can't do: accounts, payments, keys, signing, a choice that's the person's to make. Who is on the team and who does what never goes there: that's what \"team\" and \"missing\" are for. Give exact steps they can follow, how long it takes, and which items it holds up. A payment or anything live is tested in test mode only.\n- Everything the team makes goes in {work}.\n- Compare the work with what the agents are for. When an item needs a skill none of them has, don't quietly give it to someone unsuited: put the skill in \"missing\", with the items that need it and a draft of an agent who has it. The person decides whether to make that agent, use someone they have, or go without. Draft as few as you can: when one agent could have two of the missing skills, draft one agent for both. The team you list and your drafts together are at most {max}, and somebody has to be left to test. Still name the closest agent on the item, in case they go without, and pick one who's on the team anyway. Leave \"missing\" empty when the agents there can do it all.\n\nReply with only this JSON:\n{{\"items\": [{{\"text\": \"...\", \"test\": \"...\", \"by_reading\": false, \"judge\": false, \"early\": false, \"stage\": 1, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"stages\": [{{\"proves\": \"...\"}}], \"needs\": [{{\"agent\": \"@handle\", \"items\": [1], \"programs\": [\"node\"], \"browser\": false, \"pages\": [{{\"url\": \"https://...\", \"signed_in\": false}}], \"commands\": [\"...\"]}}], \"team\": [{{\"agent\": \"@handle\", \"job\": \"what they do here, in under 10 words\", \"builds\": true, \"tests\": false}}], \"yours\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 10, \"holds_up\": [2]}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
+- Whoever builds an item can't test it. Pick testers whose role is testing. Give stage 1 to a strong model, not to a light one; when a strength is unknown, don't guess it. Say who builds and who tests.\n- Everyone in \"team\" builds or tests at least one item. Leave out anyone who'd have nothing to do.\n- \"after\" lists the numbers of the items it can't start without. Leave out what isn't really needed, so work can go on elsewhere.\n- Mark one item \"early\": true: the first point where the person could open the thing and try it.\n- \"yours\" is only what the agents truly can't do: accounts, payments, keys, signing, a choice that's the person's to make. Who is on the team and who does what never goes there: that's what \"team\" and \"missing\" are for. Give exact steps they can follow, how long it takes, and which items it holds up. A payment or anything live is tested in test mode only.\n- Everything the team makes goes in {work}.\n- Compare the work with what the agents are for. When an item needs a skill none of them has, don't quietly give it to someone unsuited: put the skill in \"missing\", with the items that need it and a draft of an agent who has it. The person decides whether to make that agent, use someone they have, or go without. Draft as few as you can: when one agent could have two of the missing skills, draft one agent for both. The team you list and your drafts together are at most {max}, and somebody has to be left to test. Still name the closest agent on the item, in case they go without, and pick one who's on the team anyway. Leave \"missing\" empty when the agents there can do it all.\n\nReply with only this JSON:\n{{\"items\": [{{\"text\": \"...\", \"test\": \"...\", \"by_reading\": false, \"judge\": false, \"early\": false, \"stage\": 1, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"stages\": [{{\"proves\": \"...\"}}], \"needs\": [{{\"agent\": \"@handle\", \"items\": [1], \"programs\": [\"node\"], \"browser\": false, \"pages\": [{{\"url\": \"https://...\", \"signed_in\": false}}], \"commands\": [\"...\"]}}], \"team\": [{{\"agent\": \"@handle\", \"job\": \"what they do here, in under 10 words\", \"builds\": true, \"tests\": false}}], \"yours\": [{{\"title\": \"...\", \"why\": \"...\", \"kind\": \"do\" or \"give\" or \"look\", \"tell\": \"for look: what they should tell you\", \"steps\": [\"...\"], \"minutes\": 10, \"holds_up\": [2]}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
             goal = crate::guard::quote(&p.goal),
             known = p.known(),
             given = p.given_list(),
@@ -460,8 +462,9 @@ impl App {
         }
         p.log("Everyone knows their part. I'll write here when something is proven, and ask you when I need you.");
         for y in p.yours.clone() {
+            let wish = y.wish.clone();
             let items = y.items.iter().copied().filter(|n| there.contains(n)).collect();
-            self.new_ask(i, Ask { id: 0, kind: AskKind::Do, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items, hold: false, at: 0, agent: 0, answer: None, beside: false });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::Do, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items, hold: false, at: 0, agent: 0, answer: None, beside: false, wish });
         }
         self.papers(i);
         Ok(())
@@ -623,6 +626,23 @@ impl App {
                 }
                 p.settle_team();
             }
+            (AskKind::Do, Reply::Couldnt) => {
+                said = COULDNT.into();
+                let title = a.title.trim_end_matches('.');
+                p.decided.push(format!("They couldn't do this: {title}.{} Find another way, and don't ask for it again.", after(&words)));
+                for n in &a.items {
+                    if let Some(x) = p.item_mut(*n).filter(|x| !a.beside && !matches!(x.st, St::Proven | St::LeftOut)) {
+                        x.with_chief = true;
+                    }
+                }
+            }
+            (AskKind::Do, _) if matches!(a.wish, Wish::Look(_)) => {
+                if words.is_empty() {
+                    return Err("Write what you saw, add a picture or file, or press \u{201c}I couldn't\u{201d}.".into());
+                }
+                said = "Told".into();
+                p.decided.push(format!("They were asked: {}. They saw: {words}", a.title.trim_end_matches('.')));
+            }
             (AskKind::Do, _) => {
                 said = "Done".into();
                 let title = a.title.trim_end_matches('.');
@@ -676,6 +696,9 @@ impl App {
             p.looked = true;
         }
         self.papers(i);
+        if reply == Reply::Couldnt && a.kind == AskKind::Do {
+            self.project_say(id, &format!("I couldn't do \u{201c}{}\u{201d}.{}", a.title.trim_end_matches('.'), if words.is_empty() { String::new() } else { format!(" {words}") }));
+        }
         // words said while looking at it are something for the chief
         if matches!(a.kind, AskKind::Look | AskKind::CheckIn) && !words.is_empty() {
             self.project_say(id, &words);
@@ -955,7 +978,7 @@ impl App {
         let before: Vec<String> = p.talk[..from].iter().rev().take(8).rev().map(|l| format!("{}: {}", if l.who == 0 { "The person" } else { "You" }, crate::truncate(&l.text, 300))).collect();
         let learned = learned_part(p);
         let prompt = format!(
-            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nYour words start no work. When something on the list doesn't work, or the person wants it fixed, put it in \"fix\": it goes back to its builder at once, with what you write in \"what\". Never say that an agent will do something unless it's in \"fix\" or \"change\"; if you put it in neither, say that nothing starts by itself. Before you ask the person to look something up or do it, read what the testers wrote in proof/, and never ask them for work an agent here can do.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. A team is {six} at most, you included, and each agent you draft takes a place. There {left} now, and when it's full the person picks who steps aside. So draft as few as you can, and one agent for two skills when one could have both. Otherwise leave \"missing\" empty.\n{staged}\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]{stage}}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"fix\": [{{\"n\": 3, \"what\": \"what's wrong, and what it has to do\"}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
+            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nYour words start no work. When something on the list doesn't work, or the person wants it fixed, put it in \"fix\": it goes back to its builder at once, with what you write in \"what\". When the person couldn't do what they were asked, find another way: change the line or its test in \"change\", or say in \"fix\" what the agent does instead. Never ask for the same again. Never say that an agent will do something unless it's in \"fix\" or \"change\"; if you put it in neither, say that nothing starts by itself. Before you ask the person to look something up or do it, read what the testers wrote in proof/, and never ask them for work an agent here can do.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. A team is {six} at most, you included, and each agent you draft takes a place. There {left} now, and when it's full the person picks who steps aside. So draft as few as you can, and one agent for two skills when one could have both. Otherwise leave \"missing\" empty.\n{staged}\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]{stage}}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"fix\": [{{\"n\": 3, \"what\": \"what's wrong, and what it has to do\"}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
             self.digest(i),
             if before.is_empty() { "(nothing yet)".into() } else { before.join("\n") },
             crate::guard::quote(&new.join("\n\n")),
@@ -1185,6 +1208,8 @@ impl App {
         let now = crate::mail::now_secs();
         let gap = if self.projects.last_tick == 0 { 0 } else { now - self.projects.last_tick };
         self.projects.last_tick = now;
+        self.collect_looks();
+        self.note_waiting(now);
         let look = now - self.projects.last_look >= 20;
         if look {
             self.projects.last_look = now;
@@ -1307,6 +1332,10 @@ impl App {
                 p.talk.push(Line { who: j.agent, at, text: if reply.is_empty() { "I've read it.".into() } else { reply } });
                 p.heard = p.talk.len();
                 p.talk.append(&mut later);
+                // it had its turn: what waited for that goes on
+                if self.projects.list[i].talk[self.projects.list[i].heard..].iter().all(|l| l.who != 0) {
+                    self.projects.list[i].items.iter_mut().for_each(|x| x.with_chief = false);
+                }
                 self.send_lines_back(i, v.as_ref());
                 let p = &mut self.projects.list[i];
                 if let Some(c) = change {
@@ -1418,8 +1447,8 @@ impl App {
             }
             return;
         }
-        // a browser that was open for a try is still closing
-        if self.look_closing() {
+        // the person is signing in there, or that browser is still closing
+        if self.look_closing() || self.tool_tries.look.is_some() {
             return;
         }
         self.open_stage(i);
@@ -1515,7 +1544,7 @@ impl App {
         let (skill, missing) = if x.without { ("", String::new()) } else { ("If it needs a skill you truly don't have, so that what you'd make would be poor, don't fake it: put the skill in \"missing\" with a draft of an agent who has it, and the person decides. Hard or unfamiliar work isn't a reason.\n", format!(", \"missing\": [{MISSING}]")) };
         let what = if x.full { "Your part now: the full run didn't work. Fix what's wrong with the whole.".to_string() } else { format!("Your part now is item {}, and only that: {}", x.n, x.text) };
         format!(
-            "{RULES}\n\nThe project: {}. The goal:\n{}\n{}\n{}\n\nIt's finished when all of these are proven:\n{}\n{}\n{what}\n{wrong}\nHow it will be tested, by someone else: {}\n{}{}\nWhat you make goes in {}. Try it yourself before you hand it over: the tester runs it for real, and your word doesn't count as proof. Don't break what's already proven. Don't change plan.md, needs-you.md, report.md or anything in proof/ or from-you/.\nIf you can't go on without the person (an account, a key, a choice that's theirs), don't make something up: put it in \"needs_person\" with exact steps, and do everything else first.\n{HONEST}\n{}\n{skill}\nWhen you're done, end with this JSON:\n{{\"done\": true, \"made\": \"what you made and where it is, in two or three sentences\", \"open\": \"the file in the folder, or the address, the person can open to try the whole thing, or empty\", \"start\": [\"what they'd have to do first to start it, if anything\"], \"writes\": [\"files that running it writes, such as a database\"], \"needs_person\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 5}}], \"learned\": [\"one thing the others here should know, if any\"]{missing}}}",
+            "{RULES}\n\nThe project: {}. The goal:\n{}\n{}\n{}\n\nIt's finished when all of these are proven:\n{}\n{}\n{what}\n{wrong}\nHow it will be tested, by someone else: {}\n{}{}\nWhat you make goes in {}. Try it yourself before you hand it over: the tester runs it for real, and your word doesn't count as proof. Don't break what's already proven. Don't change plan.md, needs-you.md, report.md or anything in proof/ or from-you/.\nIf you can't go on without the person (an account, a key, a choice that's theirs), don't make something up: put it in \"needs_person\" with exact steps, and do everything else first.\n{HONEST}\n{}\n{skill}\nWhen you're done, end with this JSON:\n{{\"done\": true, \"made\": \"what you made and where it is, in two or three sentences\", \"open\": \"the file in the folder, or the address, the person can open to try the whole thing, or empty\", \"start\": [\"what they'd have to do first to start it, if anything\"], \"writes\": [\"files that running it writes, such as a database\"], \"needs_person\": [{{\"title\": \"...\", \"why\": \"...\", \"kind\": \"do\" or \"give\" or \"look\", \"tell\": \"for look: what they should tell you\", \"steps\": [\"...\"], \"minutes\": 5}}], \"learned\": [\"one thing the others here should know, if any\"]{missing}}}",
             p.name,
             crate::guard::quote(&p.goal),
             format!("{}{}", p.known(), p.said_lately()),
@@ -1554,7 +1583,7 @@ impl App {
         let reach = self.reach(p, x.tester);
         let broken = if x.full { "\nIf something is wrong, list the numbers of the items it belongs to in \"broken\"." } else { "" };
         format!(
-            "{RULES}\n\nYou are the tester in this project. You didn't build this, and it isn't your job to be kind to it. Try to find out that it doesn't work.\n\nThe project: {}. The goal:\n{}\n{}\nThe line to test, item {}: {}\n\nHow to test it: {}\n{how}\n\nWhat the builder says it made (don't take their word for it):\n{}\n{start}{again}{}\nRules for the test:\n- Don't change or fix the work. If it's wrong, say so. Files you need for testing go in proof/, and so do pictures you take of the screen.\n- Money, mail and anything else that reaches real people only ever in test mode.\n- Rookery records every command you run and what it printed. For each check, \"quote\" is a short piece copied exactly from that output (or from a page you read). Rookery looks it up in its own record, and a check it can't find doesn't count.\n- If you can't test it without the person, say \"needs_person\" and give exact steps.\n- When it doesn't work, the builder gets your \"problems\" and \"checks\" and nothing else of what you saw. So put in them what the real thing has where the work expects something else, in exact words.\n- {HONEST}\n- {reach}{broken}\n\nEnd with only this JSON:\n{{\"result\": \"works\" or \"not_working\" or \"needs_person\", \"checks\": [{{\"did\": \"what you did, in plain words\", \"saw\": \"what happened\", \"quote\": \"exact words from the output\"}}], \"problems\": [\"what's wrong, and how to see it\"], \"broken\": [], \"writes\": [\"files the thing writes when it runs\"], \"needs_person\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 5}}], \"learned\": []}}",
+            "{RULES}\n\nYou are the tester in this project. You didn't build this, and it isn't your job to be kind to it. Try to find out that it doesn't work.\n\nThe project: {}. The goal:\n{}\n{}\nThe line to test, item {}: {}\n\nHow to test it: {}\n{how}\n\nWhat the builder says it made (don't take their word for it):\n{}\n{start}{again}{}\nRules for the test:\n- Don't change or fix the work. If it's wrong, say so. Files you need for testing go in proof/, and so do pictures you take of the screen.\n- Money, mail and anything else that reaches real people only ever in test mode.\n- Rookery records every command you run and what it printed. For each check, \"quote\" is a short piece copied exactly from that output (or from a page you read). Rookery looks it up in its own record, and a check it can't find doesn't count.\n- If you can't test it without the person, say \"needs_person\" and give exact steps.\n- When it doesn't work, the builder gets your \"problems\" and \"checks\" and nothing else of what you saw. So put in them what the real thing has where the work expects something else, in exact words.\n- {HONEST}\n- {reach}{broken}\n\nEnd with only this JSON:\n{{\"result\": \"works\" or \"not_working\" or \"needs_person\", \"checks\": [{{\"did\": \"what you did, in plain words\", \"saw\": \"what happened\", \"quote\": \"exact words from the output\"}}], \"problems\": [\"what's wrong, and how to see it\"], \"broken\": [], \"writes\": [\"files the thing writes when it runs\"], \"needs_person\": [{{\"title\": \"...\", \"why\": \"...\", \"kind\": \"do\" or \"give\" or \"look\", \"tell\": \"for look: what they should tell you\", \"steps\": [\"...\"], \"minutes\": 5}}], \"learned\": []}}",
             p.name,
             crate::guard::quote(&p.goal),
             format!("{}{}", p.known(), p.said_lately()),
@@ -1748,7 +1777,7 @@ impl App {
         if ok && !same && judge && !self.projects.list[i].asked_about(n) {
             let text = self.projects.list[i].item(n).map(|x| x.text.clone()).unwrap_or_default();
             let made = self.projects.list[i].item(n).map(|x| x.made.clone()).unwrap_or_default();
-            self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this right?".into(), why: format!("{text}\n\nOnly you can say. {}", crate::truncate(&made, 400)), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: j.agent, answer: None, beside: false });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this right?".into(), why: format!("{text}\n\nOnly you can say. {}", crate::truncate(&made, 400)), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: j.agent, answer: None, beside: false, wish: Wish::Do });
         }
     }
 
@@ -1927,9 +1956,17 @@ impl App {
         }
         let x = self.projects.list[i].item(n).cloned().unwrap_or_default();
         let why = if x.usd >= 0.005 { format!("{why}\n\nThis line has cost {} so far.", crate::spend::money(x.usd)) } else { why };
-        self.new_ask(i, Ask { id: 0, kind: AskKind::Stuck, title: format!("Stuck on: {}", crate::truncate(&x.text, 100)), why, steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: x.builder, answer: None, beside: false });
+        self.new_ask(i, Ask { id: 0, kind: AskKind::Stuck, title: format!("Stuck on: {}", crate::truncate(&x.text, 100)), why, steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: x.builder, answer: None, beside: false, wish: Wish::Do });
     }
     fn ask_do(&mut self, i: usize, n: u32, agent: u64, y: Yours, beside: bool) {
+        // they couldn't, and nothing about it is new: never the same card
+        let like = |a: &Ask| a.answer.as_deref().is_some_and(|w| w.starts_with(COULDNT)) && (a.title.eq_ignore_ascii_case(&y.title) || crate::showme::alike(&a.title, &y.title) > 0.8);
+        if self.projects.list[i].asks.iter().any(like) {
+            if !beside {
+                self.ask_stuck(i, n, format!("It still needs this, which you couldn't do: {}", sentence(&y.title)));
+            }
+            return;
+        }
         if self.projects.list[i].open_asks().any(|a| a.title == y.title) {
             // two lines need the same thing: it's one ask
             if let Some(a) = self.projects.list[i].asks.iter_mut().find(|a| a.answer.is_none() && a.title == y.title) {
@@ -1940,13 +1977,13 @@ impl App {
             }
             return;
         }
-        let kind = if y.steps.is_empty() && y.title.trim_end().ends_with('?') { AskKind::Decide } else { AskKind::Do };
-        self.new_ask(i, Ask { id: 0, kind, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items: vec![n], hold: false, at: 0, agent, answer: None, beside });
+        let kind = if y.wish == Wish::Do && y.steps.is_empty() && y.title.trim_end().ends_with('?') { AskKind::Decide } else { AskKind::Do };
+        self.new_ask(i, Ask { id: 0, kind, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items: vec![n], hold: false, at: 0, agent, answer: None, beside, wish: y.wish });
     }
     #[allow(clippy::too_many_arguments)]
     fn ask_allow(&mut self, i: usize, n: u32, agent: u64, action: String, detail: String, grant: String, beside: bool) {
         let who = self.name_of(agent);
-        self.new_ask(i, Ask { id: 0, kind: AskKind::Allow { action, detail, grant }, title: format!("{who} asks to run something"), why: if beside { "It couldn't run this to try the work, so it carried on without. It only runs with your yes." } else { "It's needed for the next step, and it only runs with your yes." }.into(), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent, answer: None, beside });
+        self.new_ask(i, Ask { id: 0, kind: AskKind::Allow { action, detail, grant }, title: format!("{who} asks to run something"), why: if beside { "It couldn't run this to try the work, so it carried on without. It only runs with your yes." } else { "It's needed for the next step, and it only runs with your yes." }.into(), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent, answer: None, beside, wish: Wish::Do });
     }
 
     fn step_failed(&mut self, i: usize, n: u32, test: bool, j: &Job, e: &str, now: i64) {
@@ -2046,9 +2083,9 @@ impl App {
             let steps = p.try_steps.clone();
             let hold = p.check != CheckIn::OnlyStuck;
             let why = if hold { "Have a look before the rest is built on it. The work waits for you here.".to_string() } else { "Have a look when you like. The work goes on meanwhile.".into() };
-            self.new_ask(i, Ask { id: 0, kind: AskKind::Look, title: "The first version works".into(), why, steps, minutes: 0, items: Vec::new(), hold, at: 0, agent: 0, answer: None, beside: false });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::Look, title: "The first version works".into(), why, steps, minutes: 0, items: Vec::new(), hold, at: 0, agent: 0, answer: None, beside: false, wish: Wish::Do });
         } else if p.check == CheckIn::EveryStep && !p.all_proven() {
-            self.new_ask(i, Ask { id: 0, kind: AskKind::CheckIn, title: format!("{done} of {all} proven"), why: format!("{} The next step starts when you say so.", sentence(&x.text)), steps: Vec::new(), minutes: 0, items: Vec::new(), hold: true, at: 0, agent: 0, answer: None, beside: false });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::CheckIn, title: format!("{done} of {all} proven"), why: format!("{} The next step starts when you say so.", sentence(&x.text)), steps: Vec::new(), minutes: 0, items: Vec::new(), hold: true, at: 0, agent: 0, answer: None, beside: false, wish: Wish::Do });
         }
     }
 
@@ -2068,7 +2105,7 @@ impl App {
                 }
                 if judge && !self.projects.list[i].asked_about(n) {
                     let text = self.projects.list[i].item(n).map(|x| x.text.clone()).unwrap_or_default();
-                    self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this still right?".into(), why: format!("{text}\n\nIt has changed since you said yes."), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: 0, answer: None, beside: false });
+                    self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this still right?".into(), why: format!("{text}\n\nIt has changed since you said yes."), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: 0, answer: None, beside: false, wish: Wish::Do });
                 }
             }
         }
@@ -2286,3 +2323,6 @@ pub fn change_words(c: &Change) -> String {
 pub fn in_line(app: &App, j: &Job) -> Option<QueueState> {
     app.agent_by_id(j.agent)?.queue.iter().find(|q| q.id == j.qid).map(|q| q.state)
 }
+
+/// How the answer to a request starts when the person couldn't do it.
+pub const COULDNT: &str = "Couldn't";

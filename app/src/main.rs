@@ -68,6 +68,9 @@ mod fallback;
 mod limits;
 mod doctor;
 mod project_files;
+mod project_fit;
+#[cfg(test)]
+mod projects_fit_tests;
 mod project_run;
 mod project_stages;
 #[cfg(test)]

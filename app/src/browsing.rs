@@ -388,7 +388,11 @@ impl App {
             });
             Some((cid, id))
         });
-        self.notice(crate::notify::Kind::Approval, Some(i), text.clone(), "Open Rookery to answer.");
+        // a project's agent: the project's own page has the card too
+        match self.running_job(agent_id).and_then(|q| self.projects.of_job(q)) {
+            Some(id) => self.notice_to(crate::notify::Kind::Approval, Some(i), Some(crate::notify::Target::Project(id)), text.clone(), "Open Rookery to answer."),
+            None => self.notice(crate::notify::Kind::Approval, Some(i), text.clone(), "Open Rookery to answer."),
+        }
         self.browser_waits.push(Wait { agent: agent_id, card, room, kind, host, call, until: Instant::now() + wait });
     }
 
@@ -496,6 +500,7 @@ impl App {
                     self.close_ask(&w, "Nobody dealt with it");
                     w.call.answer(Err("Nobody dealt with the human check within 15 minutes. Don't try to solve it; carry on without that site or say what's left.".into()));
                 } else if w.kind == AskKind::SignIn {
+                    self.sign_in_missed(w.agent, &w.host.clone());
                     self.close_ask(&w, "Timed out");
                     w.call.answer(Ok("timed out: nobody signed in within 15 minutes; carry on without it".into()));
                 } else {

@@ -113,6 +113,9 @@ pub struct Trial {
     pub usd: f64,
     #[serde(default)]
     pub tokens: u64,
+    /// A sign-in that was missed while the work was going on.
+    #[serde(default)]
+    pub late: bool,
     /// The person pressed Open for a site the agent would ask about.
     #[serde(skip)]
     pub pressed: bool,
@@ -241,6 +244,10 @@ impl Project {
         out
     }
 
+    /// Sign-ins the person missed while the work was going on.
+    pub fn missed(&self) -> impl Iterator<Item = &Trial> {
+        self.trials.iter().filter(|t| t.late && t.found != Found::Worked)
+    }
     pub fn trying(&self) -> bool {
         self.trials.iter().any(|t| t.found.open())
     }
@@ -496,7 +503,7 @@ impl App {
                 Some(k) => Trial { items, ..old.remove(k) },
                 None => {
                     self.seed_counter += 1;
-                    Trial { id: self.seed_counter, agent, need, items, found: Found::Waiting, why: String::new(), at: 0, usd: 0.0, tokens: 0, pressed: false }
+                    Trial { id: self.seed_counter, agent, need, items, found: Found::Waiting, why: String::new(), at: 0, usd: 0.0, tokens: 0, late: false, pressed: false }
                 }
             };
             self.projects.list[i].trials.push(t);
@@ -765,7 +772,58 @@ impl App {
         self.tool_tries.look = Some(Look { project, agent, pages, stays, again: false, since: Instant::now(), tx, rx, thread: Some(t) });
     }
 
-    fn collect_looks(&mut self) {
+    /// What the browsers of agents at work here wait for, for the project's
+    /// own page. The card itself is the one in the agent's chat.
+    pub(crate) fn note_waiting(&mut self, now: i64) {
+        for i in 0..self.projects.list.len() {
+            let jobs: Vec<(u64, u64, JobKind)> = self.projects.list[i].jobs().map(|j| (j.agent, j.qid, j.kind)).collect();
+            let held = jobs.iter().filter(|j| self.running_job(j.0) == Some(j.1)).flat_map(|j| {
+                self.browser_waits.iter().filter(|w| w.agent == j.0).map(|w| Held {
+                    agent: w.agent,
+                    card: w.card,
+                    kind: w.kind,
+                    site: w.host.clone(),
+                    line: if let JobKind::Build(n) | JobKind::Test(n) = j.2 { Some(n) } else { None },
+                    until: now + w.until.saturating_duration_since(Instant::now()).as_secs() as i64,
+                })
+            }).collect();
+            self.projects.list[i].waiting = held;
+        }
+    }
+
+    /// Nobody signed in in time. The agent went on without it, and the
+    /// request stays on the project's page: it can still be done.
+    pub(crate) fn sign_in_missed(&mut self, agent: u64, site: &str) {
+        let Some(qid) = self.running_job(agent) else { return };
+        let Some(id) = self.projects.of_job(qid) else { return };
+        let name = self.name_of(agent);
+        let Some(p) = self.projects.get_mut(id) else { return };
+        let items = p.jobs().find(|j| j.qid == qid).and_then(|j| if let JobKind::Build(n) | JobKind::Test(n) = j.kind { Some(vec![n]) } else { None }).unwrap_or_default();
+        p.log(format!("{name} waited for you to sign in to {site}, and went on without it. You can still sign in from the overview."));
+        let Some(url) = plain_address(&format!("https://{site}/")) else { return };
+        let why = "Nobody signed in while it waited.".to_string();
+        if let Some(t) = p.trials.iter_mut().find(|t| t.agent == agent && matches!(&t.need, Need::Page { url: u, .. } if browser::host_of(u) == browser::host_of(&url))) {
+            (t.late, t.found, t.why) = (true, Found::Person, why);
+            t.items.extend(items.into_iter().filter(|n| !t.items.contains(n)).collect::<Vec<_>>());
+            return;
+        }
+        self.seed_counter += 1;
+        let t = Trial { id: self.seed_counter, agent, need: Need::Page { url, signed_in: true }, items, found: Found::Person, why, at: crate::mail::now_secs(), usd: 0.0, tokens: 0, late: true, pressed: false };
+        if let Some(p) = self.projects.get_mut(id) {
+            p.trials.push(t);
+        }
+    }
+    /// The person goes on without a sign-in they missed.
+    pub fn without_sign_in(&mut self, id: u64, trial: u64) {
+        if self.signing_in(trial).is_some() {
+            self.close_look();
+        }
+        if let Some(t) = self.projects.get_mut(id).and_then(|p| p.trials.iter_mut().find(|t| t.id == trial)) {
+            t.late = false;
+        }
+    }
+
+    pub(crate) fn collect_looks(&mut self) {
         let Some(l) = &self.tool_tries.look else { return };
         let (id, agent, stays, pages) = (l.project, l.agent, l.stays, l.pages.clone());
         let mut got = Vec::new();
@@ -799,6 +857,18 @@ impl App {
                         Err(e) => (Found::Failed, e.clone()),
                     };
                     self.settle_trial(id, t.id, found, why);
+                    if t.late && found == Found::Worked {
+                        let (name, host) = (self.name_of(agent), short(url));
+                        if let Some(p) = self.projects.get_mut(id) {
+                            p.decided.push(format!("They signed in to {host} in {name}'s own browser."));
+                            p.log(format!("{name}'s browser is signed in to {host} now."));
+                            for n in &t.items {
+                                if let Some(x) = p.item_mut(*n) {
+                                    x.failed = false;
+                                }
+                            }
+                        }
+                    }
                     if let Some(l) = &mut self.tool_tries.look {
                         l.again = false;
                     }
@@ -954,7 +1024,7 @@ impl App {
             p.write_needs();
             return;
         }
-        self.new_ask(i, Ask { id: 0, kind: AskKind::NoCommands, title: "This can't go on without commands".into(), why: format!("You said no to commands in this project, and there was no way round it here:\n{line}"), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent, answer: None, beside: false });
+        self.new_ask(i, Ask { id: 0, kind: AskKind::NoCommands, title: "This can't go on without commands".into(), why: format!("You said no to commands in this project, and there was no way round it here:\n{line}"), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent, answer: None, beside: false, wish: Wish::Do });
     }
 }
 

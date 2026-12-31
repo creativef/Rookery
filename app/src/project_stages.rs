@@ -220,7 +220,7 @@ impl crate::model::App {
         if p.stage_empty() {
             if !asked {
                 let (name, next) = (p.stage_name(now), p.stage_name(now + 1));
-                self.new_ask(i, Ask { id: 0, kind: AskKind::Stage(now), title: format!("Start stage {} with nothing proven?", now + 1), why: format!("Every line of stage {now} was left out, so nothing shows that this works yet: {name}. Stage {} would be built on it: {next}.", now + 1), steps: Vec::new(), minutes: 0, items: Vec::new(), hold: false, at: 0, agent: 0, answer: None, beside: false });
+                self.new_ask(i, Ask { id: 0, kind: AskKind::Stage(now), title: format!("Start stage {} with nothing proven?", now + 1), why: format!("Every line of stage {now} was left out, so nothing shows that this works yet: {name}. Stage {} would be built on it: {next}.", now + 1), steps: Vec::new(), minutes: 0, items: Vec::new(), hold: false, at: 0, agent: 0, answer: None, beside: false, wish: Wish::Do });
             }
             return;
         }

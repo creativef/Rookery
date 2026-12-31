@@ -370,6 +370,20 @@ impl Project {
         Ok(held)
     }
 
+    /// A file that goes with an answer: copied in, like everything given.
+    /// Returns its path in the folder.
+    pub fn attach(&mut self, from: &Path) -> Result<String, String> {
+        let x = look_at(from, false).map_err(|e| if e.starts_with("secret:") { "That looks like a key or password, so it wasn't added.".to_string() } else { e })?;
+        self.inputs.push(Input { used_for: "Sent with an answer".into(), ..x });
+        let k = self.inputs.len() - 1;
+        if let Err(e) = self.bring_in() {
+            self.inputs.remove(k);
+            return Err(e);
+        }
+        let copy = PathBuf::from(&self.inputs[k].copy);
+        Ok(copy.strip_prefix(&self.folder).unwrap_or(&copy).display().to_string())
+    }
+
     /// Take something back out: only Rookery's copy goes, and only from
     /// inside this project's `from-you/`.
     pub fn take_out(&mut self, k: usize) {
@@ -459,6 +473,9 @@ impl Project {
             t.push_str(&format!("## {}\n\n{}\n", a.title, a.why));
             if a.minutes > 0 {
                 t.push_str(&format!("\nAbout {} minutes.\n", a.minutes));
+            }
+            if let Wish::Look(tell) = &a.wish {
+                t.push_str(&format!("\nTell the team: {}\n", if tell.is_empty() { "what you saw" } else { tell }));
             }
             for (k, s) in a.steps.iter().enumerate() {
                 t.push_str(&format!("{}{}. {s}\n", if k == 0 { "\n" } else { "" }, k + 1));

@@ -588,7 +588,7 @@ fn a_changed_line_drops_its_old_question_and_an_old_yes_cannot_prove_it() {
     let id = start(&mut t, CheckIn::OnlyStuck);
     let p = t.app.projects.get_mut(id).unwrap();
     p.items = vec![Item { n: 1, text: "It looks calm".into(), judge: true, st: St::Built, ..Default::default() }];
-    let ask = |id: u64, kind: AskKind| Ask { id, kind, title: "?".into(), why: String::new(), steps: Vec::new(), minutes: 0, items: vec![1], hold: false, at: 0, agent: 0, answer: None, beside: false };
+    let ask = |id: u64, kind: AskKind| Ask { id, kind, title: "?".into(), why: String::new(), steps: Vec::new(), minutes: 0, items: vec![1], hold: false, at: 0, agent: 0, answer: None, beside: false, wish: Wish::Do };
     p.asks = vec![ask(901, AskKind::Judge), ask(902, AskKind::Do)];
     p.apply(&Change { edit: vec![(1, "It looks loud".into(), String::new())], ..Default::default() });
     // what only the person can do is still theirs to do

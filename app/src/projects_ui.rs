@@ -252,6 +252,9 @@ pub(crate) fn status(app: &App, p: &Project) -> (String, String) {
 /// What an agent is doing in the project, in a few words.
 pub(crate) fn doing(p: &Project, agent: u64) -> String {
     let short = |n: u32| crate::truncate(p.item(n).map(|i| i.text.as_str()).unwrap_or(""), 60);
+    if let Some(w) = p.waiting.iter().find(|w| w.agent == agent) {
+        return if w.kind == crate::browsing::AskKind::SignIn { "Waiting for you to sign in".into() } else { "Waiting for you in its browser".into() };
+    }
     if let Some(j) = p.jobs().find(|j| j.agent == agent) {
         return match j.kind {
             JobKind::Questions => "Reading the goal".into(),
@@ -1351,7 +1354,7 @@ fn plan_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
             "Rookery is trying what they need.".into()
         } else if unmet > 0 {
             format!("{} they need {} there yet.{}", plural(unmet, "thing", "things"), if unmet == 1 { "isn't" } else { "aren't" }, if st.plan == PlanTab::Tools { "" } else { " See Tools." })
-        } else { format!("{n} things to prove, {}, up to {}", plural(p.team.len() + 1, "agent", "agents"), usd(p.max_usd)) };
+        } else { match app.fits(p).len() { 0 => format!("{n} things to prove, {}, up to {}", plural(p.team.len() + 1, "agent", "agents"), usd(p.max_usd)), k => format!("{} about the team. See Team.", plural(k, "remark", "remarks")) } };
         let col = if stop || unmet > 0 { EMBER() } else { FOG() };
         // one press leads to the choice that's still open
         let word = if !gap && p.commands_open() && st.plan != PlanTab::Tools { "Choose about commands" } else if unmet > 0 && !stop { "Approve anyway" } else { "Approve and start" };
@@ -1509,6 +1512,9 @@ fn plan_team(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, gaps: &[(bo
     let full = p.team.len() + 1 >= TEAM_MAX;
     let mut edit = None;
     crate::projects_board::hire_cards(ui, app, st, p);
+    if p.hires.is_empty() {
+        fit_rows(ui, app, p);
+    }
     // a missing skill comes first: filling it may close the gap too
     for (_, words) in gaps.iter().filter(|_| p.hires.is_empty()) {
         let test = words.contains("test");
@@ -1533,7 +1539,7 @@ fn plan_team(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, gaps: &[(bo
     for m in &p.team {
         let name = app.name_of(m.agent);
         let pick = if m.mine { "Your pick".to_string() } else { format!("{chief}'s pick") };
-        team_row(ui, app, m.agent, &format!("{}. {pick}.", m.job.trim_end_matches('.')), |ui| {
+        team_row(ui, app, m.agent, &format!("{}. {pick}. Runs on {}.", m.job.trim_end_matches('.'), app.runs_on(m.agent)), |ui| {
             if chip_box(ui, "Builds", m.builds, &name) {
                 edit = Some(Edit::Builds(m.agent, !m.builds));
             }
@@ -1570,6 +1576,33 @@ fn plan_team(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, gaps: &[(bo
             Edit::Tests(a, on) => q.team.iter_mut().filter(|m| m.agent == a).for_each(|m| m.tests = on),
         }
         q.settle_team();
+    }
+}
+
+/// What doesn't suit the plan, each with one step and "Keep it".
+fn fit_rows(ui: &mut Ui, app: &mut App, p: &Project) {
+    for f in app.fits(p) {
+        egui::Frame::none().fill(BG_DEEP()).rounding(10.0).inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui, &f.text);
+            if matches!(f.fix, crate::project_fit::Fix::Model { .. }) {
+                say(ui, rich("A new model counts everywhere this agent works, and may cost more.", 14.5, legible(FOG())));
+            }
+            ui.add_space(6.0);
+            let name = app.name_of(f.agent);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                if let Some(w) = f.fix.word(app) {
+                    if little(ui, &w, &format!("{w}: {name}")).clicked() {
+                        app.mend_fit(p.id, &f);
+                    }
+                }
+                if little(ui, "Keep it", &format!("Keep it: {}", f.text)).on_hover_text(format!("Leave {name} as it is. You won't be told again unless something changes.")).clicked() {
+                    app.keep_fit(p.id, &f.key);
+                }
+            });
+        });
+        ui.add_space(8.0);
     }
 }
 
@@ -1764,7 +1797,7 @@ fn commands_part(ui: &mut Ui, app: &mut App, p: &Project) {
 }
 
 /// The way on from something that isn't there.
-fn try_buttons(ui: &mut Ui, app: &mut App, p: &Project, t: &crate::project_try::Trial, name: &str) {
+pub(crate) fn try_buttons(ui: &mut Ui, app: &mut App, p: &Project, t: &crate::project_try::Trial, name: &str) {
     use crate::project_try::{Found, Need};
     let page = match &t.need {
         Need::Page { url, .. } => crate::engines::browser::host_of(url),

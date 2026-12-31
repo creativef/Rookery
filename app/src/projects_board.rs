@@ -104,6 +104,7 @@ fn more_menu(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
 
 fn overview(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
     trouble_card(ui, app, p);
+    waiting_cards(ui, app, p);
     pause_card(ui, app, st, p);
     change_card(ui, app, p);
     hire_cards(ui, app, st, p);
@@ -511,6 +512,65 @@ fn try_it(ui: &mut Ui, p: &Project, word: &str) {
 }
 
 // ------------------------------------------------------------ what needs the person
+
+/// An agent's browser waits for the person, or did and gave up. The same
+/// request is in the agent's own chat, and either place answers it.
+fn waiting_cards(ui: &mut Ui, app: &mut App, p: &Project) {
+    use crate::browsing::{AskKind as Stop, Choice};
+    let line = |n: Option<u32>| n.and_then(|n| p.item(n)).map(|i| format!(" It's for \u{201c}{}\u{201d}.", crate::truncate(i.text.trim_end_matches('.'), 90))).unwrap_or_default();
+    for w in &p.waiting {
+        let name = app.name_of(w.agent);
+        if !matches!(w.kind, Stop::SignIn | Stop::Human) {
+            // the rarer ones show in full, as they do in the chat
+            let m = app.agent_by_id(w.agent).and_then(|a| a.messages.iter().find(|m| m.id == w.card)).cloned();
+            if let Some(m) = m {
+                crate::shell::browser_ask_card(ui, app, w.agent, &m);
+                ui.add_space(6.0);
+            }
+            continue;
+        }
+        let sign = w.kind == Stop::SignIn;
+        let left = ((w.until - crate::mail::now_secs()).max(0) + 59) / 60;
+        needs_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            say(ui, strong(&if sign { format!("{name} needs you to sign in to {}", w.site) } else { format!("{} asks {name} to show it's human", w.site) }, 18.0, CREAM()));
+            body(ui, &format!("{}{} It waits {} more, then goes on without.", if sign { format!("Sign in yourself, in {name}'s own browser window. Rookery doesn't see what you type.") } else { "Agents never do that themselves. Deal with it in its browser window, then hand it back.".to_string() }, line(w.line), plural(left as usize, "minute", "minutes")));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                if button(ui, "Show its browser", true).clicked() && !crate::demo_only() && !cfg!(test) {
+                    app.show_browser_window(w.agent);
+                }
+                if button(ui, if sign { "I've signed in" } else { "Done, hand it back" }, false).clicked() {
+                    app.answer_browser_ask(w.agent, w.card, Choice::SignedIn);
+                }
+                if button(ui, "Go on without", false).clicked() {
+                    app.answer_browser_ask(w.agent, w.card, if sign { Choice::Skip } else { Choice::Decline });
+                }
+            });
+        });
+        ui.add_space(10.0);
+    }
+    for t in p.missed().cloned().collect::<Vec<_>>() {
+        let name = app.name_of(t.agent);
+        let crate::project_try::Need::Page { url, .. } = &t.need else { continue };
+        let site = crate::engines::browser::host_of(url).unwrap_or_default();
+        needs_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            say(ui, strong(&format!("{name} isn't signed in to {site}"), 18.0, CREAM()));
+            body(ui, &format!("{}{} You can still do it, in {name}'s own browser.", t.why, line(t.items.first().copied())));
+            ui.add_space(8.0);
+            try_buttons(ui, app, p, &t, &name);
+            if app.signing_in(t.id).is_none() {
+                ui.add_space(6.0);
+                if little(ui, "Go on without", &format!("Go on without {site}")).clicked() {
+                    app.without_sign_in(p.id, t.id);
+                }
+            }
+        });
+        ui.add_space(10.0);
+    }
+}
 
 /// Team members who are no longer there.
 fn gone(app: &App, p: &Project) -> Vec<u64> {
@@ -950,6 +1010,7 @@ fn code_frame() -> egui::Frame {
 fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, first: bool) {
     let open = first != st.folded.contains(&a.id);
     let mut answer: Option<Reply> = None;
+    let mut attach = false;
     needs_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         if !open {
@@ -991,7 +1052,14 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
             steps(ui, &a.steps);
         }
         ui.add_space(8.0);
+        let look = matches!(a.wish, Wish::Look(_)) && a.kind == AskKind::Do;
+        if let Wish::Look(tell) = &a.wish {
+            say(ui, strong(&if tell.is_empty() { "Tell them what you saw".to_string() } else { format!("Tell them: {tell}") }, 15.5, CREAM()));
+            ui.add_space(4.0);
+        }
         let hint = match a.kind {
+            AskKind::Do if look => "What you saw, in your own words",
+            AskKind::Do if a.wish == Wish::Give => "Paste it here, or say where it is",
             AskKind::Do => "Paste a key or add a note, if there is one",
             AskKind::Decide => "Your answer",
             AskKind::Judge => "What should be different?",
@@ -1002,7 +1070,7 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
         };
         if !hint.is_empty() {
             area(ui, st.words.entry(a.id).or_default(), 1, hint, &format!("{}: {hint}", a.title));
-            if a.kind == AskKind::Do {
+            if a.kind == AskKind::Do && !look {
                 say(ui, rich("A key goes in a file in the project's folder that only the code reads. It's kept out of the messages.", 14.5, legible(FOG())));
             }
             ui.add_space(8.0);
@@ -1015,7 +1083,15 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
                 }
             };
             match &a.kind {
-                AskKind::Do => press(ui, "I've done this", true, Reply::Done),
+                AskKind::Do => {
+                    press(ui, if look { "Tell them" } else { "I've done this" }, true, Reply::Done);
+                    if button(ui, "Add a file", false).on_hover_text("A picture or any other file. It's copied into the project's folder.").clicked() {
+                        attach = true;
+                    }
+                    if button(ui, "I couldn't", false).on_hover_text("Say why if you like. They find another way, and don't ask for this again.").clicked() {
+                        answer = Some(Reply::Couldnt);
+                    }
+                }
                 AskKind::Decide => press(ui, "Answer", true, Reply::Done),
                 AskKind::Stage(n) => press(ui, &format!("Start stage {}", n + 1), true, Reply::Yes),
                 AskKind::NoCommands => {
@@ -1058,6 +1134,11 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
             say(ui, rich("\u{201c}Allow commands in this project\u{201d} lets the whole team run anything from now on without asking. You can switch it off under Folder.", 14.5, legible(FOG())));
         }
     });
+    if attach && !crate::demo_only() && !cfg!(test) {
+        for f in rfd::FileDialog::new().set_title("Add to your answer").pick_files().unwrap_or_default() {
+            attach_to(app, st, p.id, a.id, &f);
+        }
+    }
     if let Some(r) = answer {
         let words = st.words.get(&a.id).cloned().unwrap_or_default();
         match app.answer_ask(p.id, a.id, r, &words) {
@@ -1067,6 +1148,21 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
             }
             Err(e) => app.say(e),
         }
+    }
+}
+
+/// Copy a file in and name it in the answer being written.
+pub(crate) fn attach_to(app: &mut App, st: &mut Page, id: u64, ask: u64, f: &std::path::Path) {
+    let Some(p) = app.projects.get_mut(id) else { return };
+    match p.attach(f) {
+        Ok(rel) => {
+            let w = st.words.entry(ask).or_default();
+            if !w.trim().is_empty() {
+                w.push(' ');
+            }
+            w.push_str(&format!("(See {rel})"));
+        }
+        Err(e) => app.note_for_you(e),
     }
 }
 
@@ -1400,7 +1496,9 @@ fn line_sheet(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, i: &Item) 
         Shown::Building if i.judge => format!("{builder} is on it now. You're shown it after that."),
         Shown::Building => format!("{builder} is on it now. {tester} tests it after that."),
         Shown::Testing => format!("{tester} is trying it, or is about to."),
+        Shown::NeedsYou if p.waiting.iter().any(|w| w.line == Some(i.n)) => p.waiting.iter().find(|w| w.line == Some(i.n)).map(|w| format!("{} is waiting for you in its browser, on {}.", app.name_of(w.agent), w.site)).unwrap_or_default(),
         Shown::NeedsYou => "This is waiting for you.".into(),
+        _ if i.with_chief => format!("You couldn't do what it needed, so {} is finding another way.", app.name_of(p.chief)),
         Shown::WaitingOnYou => "This comes after something that's waiting for you.".into(),
         Shown::NotWorking => format!("{builder} is fixing it, then {tester} tests it again. After three failed tries it comes to you. So far: {}.", i.tries.max(1)),
         Shown::Recheck => "It worked, and something behind it has changed since. It doesn't count until it's tested again.".into(),

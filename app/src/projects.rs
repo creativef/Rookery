@@ -265,6 +265,9 @@ pub struct Item {
     /// The person chose to go on without the skill it asked for.
     #[serde(default)]
     pub without: bool,
+    /// The person couldn't do what it asked: the chief gets a turn first.
+    #[serde(default)]
+    pub with_chief: bool,
     /// Its last test failed, and nothing has changed since.
     #[serde(default)]
     pub failed: bool,
@@ -350,6 +353,31 @@ pub struct Question {
     pub answer: String,
 }
 
+/// What kind of thing a request asks for.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub enum Wish {
+    /// Doing it is enough.
+    #[default]
+    Do,
+    /// A key, a file, an answer to hand over.
+    Give,
+    /// Look at something and tell: the words say what the team has to know.
+    Look(String),
+}
+
+/// A sign-in or another stop in an agent's browser while it works on a step.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Held {
+    pub agent: u64,
+    /// The same card in the agent's own chat.
+    pub card: u64,
+    pub kind: crate::browsing::AskKind,
+    pub site: String,
+    pub line: Option<u32>,
+    /// When it gives up waiting.
+    pub until: i64,
+}
+
 /// What only the person can do, as the plan lists it.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Yours {
@@ -358,6 +386,8 @@ pub struct Yours {
     pub steps: Vec<String>,
     pub minutes: u32,
     pub items: Vec<u32>,
+    #[serde(default)]
+    pub wish: Wish,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -400,6 +430,8 @@ pub struct Ask {
     /// The line it's about goes on meanwhile.
     #[serde(default)]
     pub beside: bool,
+    #[serde(default)]
+    pub wish: Wish,
 }
 
 /// A skill nobody on the project has, with an agent drafted for it. It's only
@@ -577,6 +609,12 @@ pub struct Project {
     pub wrote: String,
     #[serde(default)]
     pub try_job: Option<Job>,
+    /// Remarks about the team the person chose to leave.
+    #[serde(default)]
+    pub fit_ok: Vec<String>,
+    /// What its agents' browsers wait for right now.
+    #[serde(skip)]
+    pub waiting: Vec<Held>,
     /// Keep the Mac awake while there is work.
     #[serde(default = "yes")]
     pub awake: bool,
@@ -645,6 +683,8 @@ impl Project {
             trials: Vec::new(),
             wrote: String::new(),
             try_job: None,
+            fit_ok: Vec::new(),
+            waiting: Vec::new(),
             awake: true,
             outputs: Vec::new(),
             used: Vec::new(),
@@ -687,7 +727,7 @@ impl Project {
     /// engine stop included.
     pub fn needs(&self) -> usize {
         let stop = matches!(self.pause, Some(Pause::Money { .. } | Pause::Tokens | Pause::Engine { .. } | Pause::Team { .. })) as usize;
-        self.open_asks().count() + self.change.is_some() as usize + stop + (self.trouble.is_some() as usize) + matches!(self.state, State::Questions | State::Plan) as usize + if self.state.started() { self.hires.len() } else { 0 }
+        self.open_asks().count() + self.change.is_some() as usize + stop + (self.trouble.is_some() as usize) + matches!(self.state, State::Questions | State::Plan) as usize + self.waiting.len() + if self.state.started() { self.hires.len() + self.missed().count() } else { 0 }
     }
     pub fn held(&self) -> bool {
         self.open_asks().any(|a| a.hold)
@@ -758,6 +798,7 @@ impl Project {
     /// What the person sees for one line.
     pub fn shown(&self, i: &Item) -> Shown {
         match i.st {
+            St::Building | St::Testing if self.waiting.iter().any(|w| w.line == Some(i.n)) => Shown::NeedsYou,
             St::Proven => Shown::Proven,
             St::LeftOut => Shown::LeftOut,
             St::Building => Shown::Building,
@@ -806,7 +847,7 @@ impl Project {
         if self.held() {
             return None;
         }
-        let free = |i: &&Item| !self.asked_about(i.n);
+        let free = |i: &&Item| !self.asked_about(i.n) && !i.with_chief;
         let first = |st: St| self.items.iter().filter(free).find(|i| i.st == st && !i.full && !(st == St::Built && i.judge)).map(|i| i.n);
         // what's built is tested before anything new starts, and what doesn't
         // work is fixed before that
@@ -1458,7 +1499,19 @@ pub fn hires_of(v: &serde_json::Value) -> Vec<Hire> {
     };
     v["missing"].as_array().map(|a| a.iter().filter_map(one).take(3).collect()).unwrap_or_default()
 }
+/// The kind of request. An agent that forgets to say gets it from its words.
+fn wish_of(v: &serde_json::Value) -> Wish {
+    let tell = text_of(v, "tell", 300);
+    match v["kind"].as_str().unwrap_or("") {
+        "look" => return Wish::Look(tell),
+        "give" => return Wish::Give,
+        "do" => return if tell.is_empty() { Wish::Do } else { Wish::Look(tell) },
+        _ => {}
+    }
+    let words = format!("{} {}", v["title"].as_str().unwrap_or(""), texts_of(v, "steps", 12).join(" ")).to_lowercase();
+    if !tell.is_empty() || ["tell me", "tell us", "what you see", "what it says", "how many", "paste what"].iter().any(|w| words.contains(w)) { Wish::Look(tell) } else { Wish::Do }
+}
 pub fn yours_of(v: &serde_json::Value) -> Option<Yours> {
     let title = text_of(v, "title", 120);
-    (!title.is_empty()).then(|| Yours { title, why: text_of(v, "why", 400), steps: texts_of(v, "steps", 12), minutes: v["minutes"].as_u64().unwrap_or(0).min(600) as u32, items: numbers_of(v, "holds_up") })
+    (!title.is_empty()).then(|| Yours { title, why: text_of(v, "why", 400), steps: texts_of(v, "steps", 12), minutes: v["minutes"].as_u64().unwrap_or(0).min(600) as u32, items: numbers_of(v, "holds_up"), wish: wish_of(v) })
 }

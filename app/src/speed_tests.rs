@@ -184,7 +184,7 @@ fn the_tasks_screen_stays_quick_with_long_chats_and_waiting_cards() {
 #[test]
 fn the_night_shift_second_opinions_birds_browser_doctor_discussion_and_tables_stay_quick() {
     let mut slow = Vec::new();
-    for view in ["nightshift-setup", "nightshift-plan", "nightshift-run", "nightshift-report", "changes-secondop", "edit-secondop", "edit-backups", "perch", "browser-watch", "browser-human", "settings-doctor", "room-discuss", "library-tables", "threads", "delete", "projects", "project-new-pick", "project-plan", "project-plan-tools", "project-no-commands", "project-dash-list-no", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-dash-work", "project-finished"] {
+    for view in ["nightshift-setup", "nightshift-plan", "nightshift-run", "nightshift-report", "changes-secondop", "edit-secondop", "edit-backups", "perch", "browser-watch", "browser-human", "settings-doctor", "room-discuss", "library-tables", "threads", "delete", "projects", "project-new-pick", "project-plan", "project-plan-tools", "project-plan-fit", "project-signin", "project-no-commands", "project-dash-list-no", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-dash-work", "project-finished"] {
         let (ctx, mut app) = heavy(view);
         let ms = median_ms(&ctx, &mut app);
         if ms >= 8.0 {

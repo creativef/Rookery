@@ -351,3 +351,30 @@ fn whats_missing_can_be_tried_again_and_commands_changed_later() {
     h.press("Start stage 4");
     assert!(h.p().stages[2].without && h.page().sheet == Sheet::None);
 }
+
+#[test]
+fn a_request_to_look_needs_words_and_couldnt_is_always_there() {
+    let mut h = Hand::on("project-look-tell");
+    h.press("Tell them");
+    assert!(h.p().asks[0].answer.is_none(), "nothing was said");
+    h.write("Look at today's payments: What you saw", "Three, no red");
+    h.press("Tell them");
+    assert!(h.p().asks[0].answer.as_deref().is_some_and(|a| a.contains("Three, no red")));
+    let mut h = Hand::on("project-dash");
+    h.press("I couldn't");
+    assert!(h.p().asks[0].answer.as_deref().is_some_and(|a| a.starts_with("Couldn't")));
+}
+
+#[test]
+fn a_remark_about_the_team_is_kept_or_put_right_from_the_team_tab() {
+    let mut h = Hand::on("project-plan-fit");
+    h.size.y = 2600.0;
+    let n = h.app.fits(h.p()).len();
+    assert!(n >= 2 && h.p().state == State::Plan);
+    h.press("Use Opus 5.5: Tansy");
+    assert!(h.app.agents.iter().any(|a| a.name == "Tansy" && a.model.contains("opus")));
+    h.press("Keep it: Wren");
+    assert!(h.p().fit_ok.len() == 1 && h.app.fits(h.p()).iter().all(|f| !f.text.starts_with("Wren")));
+    h.press("Approve");
+    assert!(h.p().state == State::Running, "remarks don't stop it");
+}
