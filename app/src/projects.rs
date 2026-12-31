@@ -14,6 +14,10 @@
 //! - Whatever only the person can do becomes an `Ask`, with exact steps. It
 //!   holds up the lines that need it, and the rest carries on.
 //!
+//! - The plan comes in stages, the riskiest part first. Nothing of a later
+//!   stage starts before the one in front of it is proven (project_stages.rs).
+//! - What the agents need is tried before the person approves (project_try.rs).
+//!
 //! This file holds the project itself and what can be worked out from it;
 //! `project_run.rs` moves it along, `project_files.rs` keeps its folder, and
 //! `projects_ui.rs` draws it.
@@ -226,6 +230,9 @@ pub struct Item {
     pub builder: u64,
     pub tester: u64,
     pub after: Vec<u32>,
+    /// Which stage it belongs to, from 1. 0 in a project without stages.
+    #[serde(default)]
+    pub stage: u32,
     /// The first working version is there once this one is proven.
     #[serde(default)]
     pub early: bool,
@@ -369,6 +376,10 @@ pub enum AskKind {
     Look,
     /// A check-in after a proven line.
     CheckIn,
+    /// Everything in this stage was left out: start the next one anyway?
+    Stage(u32),
+    /// Lines that can't go on without commands, which the person said no to.
+    NoCommands,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -432,6 +443,9 @@ pub struct Change {
     /// saying yes. Lines from `NEW` on are the change's own.
     #[serde(default)]
     pub hires: Vec<Hire>,
+    /// Stages it adds after the ones there are.
+    #[serde(default)]
+    pub stages: Vec<crate::project_stages::Stage>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -450,6 +464,8 @@ pub enum JobKind {
     Report,
     Build(u32),
     Test(u32),
+    /// Whether an agent's engine answers, before the plan is approved.
+    Try,
 }
 
 /// A run under way (or in line) for the project.
@@ -537,6 +553,30 @@ pub struct Project {
     /// The team may run commands in the folder without asking each time.
     #[serde(default)]
     pub commands: bool,
+    /// What the person chose about that. None: they haven't been asked, so a
+    /// command that's needed comes to them as a card.
+    #[serde(default)]
+    pub commands_said: Option<bool>,
+    /// The plan's stages, in order. Empty in a project from before stages.
+    #[serde(default)]
+    pub stages: Vec<crate::project_stages::Stage>,
+    /// The stage that's running, from 1.
+    #[serde(default)]
+    pub stage: u32,
+    /// How often this plan went back to the chief to be made smaller.
+    #[serde(default)]
+    pub resent: u8,
+    /// What the plan says the agents need.
+    #[serde(default)]
+    pub wants: Vec<crate::project_try::Want>,
+    /// What Rookery tried of that before the start.
+    #[serde(default)]
+    pub trials: Vec<crate::project_try::Trial>,
+    /// The engine and model that wrote the plan.
+    #[serde(default)]
+    pub wrote: String,
+    #[serde(default)]
+    pub try_job: Option<Job>,
     /// Keep the Mac awake while there is work.
     #[serde(default = "yes")]
     pub awake: bool,
@@ -597,6 +637,14 @@ impl Project {
             try_steps: Vec::new(),
             looked: false,
             commands: false,
+            commands_said: None,
+            stages: Vec::new(),
+            stage: 0,
+            resent: 0,
+            wants: Vec::new(),
+            trials: Vec::new(),
+            wrote: String::new(),
+            try_job: None,
             awake: true,
             outputs: Vec::new(),
             used: Vec::new(),
@@ -649,7 +697,7 @@ impl Project {
     pub fn behind(&self, lines: &[u32]) -> usize {
         let mut hit: Vec<u32> = lines.to_vec();
         loop {
-            let more: Vec<u32> = self.items.iter().filter(|i| !hit.contains(&i.n) && (i.after.iter().any(|a| hit.contains(a)) || (i.full && !hit.is_empty()))).map(|i| i.n).collect();
+            let more: Vec<u32> = self.items.iter().filter(|i| !hit.contains(&i.n) && (i.after.iter().any(|a| hit.contains(a)) || (i.full && !hit.is_empty()) || self.waits_for_stage_of(i, &hit))).map(|i| i.n).collect();
             if more.is_empty() {
                 break;
             }
@@ -715,7 +763,7 @@ impl Project {
             St::Building => Shown::Building,
             St::Testing => Shown::Testing,
             _ if self.asked_about(i.n) => Shown::NeedsYou,
-            _ if self.waits_on_person(i.n, 0) => Shown::WaitingOnYou,
+            _ if self.waits_on_person(i.n, 0) || self.stage_waits_on_person(i) => Shown::WaitingOnYou,
             St::Built => Shown::Testing,
             St::Fix => Shown::NotWorking,
             St::Recheck => Shown::Recheck,
@@ -724,7 +772,7 @@ impl Project {
     }
 
     /// Something this line comes after waits for the person.
-    fn waits_on_person(&self, n: u32, deep: usize) -> bool {
+    pub(crate) fn waits_on_person(&self, n: u32, deep: usize) -> bool {
         if deep > ITEMS_MAX {
             return false;
         }
@@ -739,7 +787,7 @@ impl Project {
         if i.full {
             self.items.iter().filter(|x| !x.full).all(ok)
         } else {
-            self.behind_it(i, 0)
+            self.stage_open(i) && self.behind_it(i, 0)
         }
     }
     /// What a left-out line waited for is still needed by the lines after it:
@@ -954,6 +1002,10 @@ impl Project {
                     i.test = test.clone();
                 }
                 i.afresh();
+                if i.judge {
+                    // they said yes to other words
+                    i.proof = None;
+                }
                 // what the last test found is still so
                 let was: Vec<String> = i.problems.drain(..).filter(|w| !w.starts_with("The person changed this line.")).collect();
                 i.problems = vec![format!("The person changed this line. It now has to be true that: {text}")];
@@ -961,8 +1013,11 @@ impl Project {
                 // something is there already: change it rather than start over
                 i.st = if matches!(i.st, St::Todo) { St::Todo } else { St::Fix };
             }
+            for a in self.asks.iter_mut().filter(|a| a.answer.is_none() && a.kind == AskKind::NoCommands && a.items.len() > 1) {
+                a.items.retain(|x| x != n);
+            }
             // a question about the old words is no longer the question
-            for a in self.asks.iter_mut().filter(|a| a.answer.is_none() && matches!(a.kind, AskKind::Judge | AskKind::Stuck) && a.items == [*n]) {
+            for a in self.asks.iter_mut().filter(|a| a.answer.is_none() && matches!(a.kind, AskKind::Judge | AskKind::Stuck | AskKind::NoCommands) && a.items == [*n]) {
                 a.answer = Some("The line changed".into());
             }
         }
@@ -977,22 +1032,33 @@ impl Project {
                 i.st = St::LeftOut;
             }
             self.no_longer_needs(*n);
+            // one card can stand for several lines
+            for a in self.asks.iter_mut().filter(|a| a.answer.is_none() && a.kind == AskKind::NoCommands && a.items.len() > 1) {
+                a.items.retain(|x| x != n);
+            }
             for a in self.asks.iter_mut().filter(|a| a.answer.is_none() && !a.hold && a.items == [*n]) {
                 a.answer = Some("No longer needed".into());
             }
         }
         let mut next = self.items.iter().map(|i| i.n).max().unwrap_or(0) + 1;
-        let at = self.items.iter().position(|i| i.full).unwrap_or(self.items.len());
+        if !self.stages.is_empty() {
+            self.stages.extend(c.stages.iter().cloned());
+        }
         // new lines refer to each other by their place in the change: -1..
         let base = next;
-        for (k, i) in c.add.iter().enumerate() {
+        for i in &c.add {
             let mut i = i.clone();
             i.n = next;
             i.after = i.after.iter().map(|a| if *a >= NEW { base + (a - NEW) } else { *a }).filter(|a| *a < next).collect();
             i.st = St::Todo;
-            self.items.insert(at + k, i);
+            i.stage = i.stage.min(self.stages.len() as u32);
+            // the list stays in the order of its stages
+            let at = self.items.iter().position(|x| x.full || x.stage > i.stage).unwrap_or(self.items.len());
+            self.items.insert(at, i);
             next += 1;
         }
+        let last = self.stages.len() as u32;
+        self.items.iter_mut().filter(|i| i.full).for_each(|i| i.stage = last);
         for m in &c.team {
             if self.member(m.agent).is_none() && self.team.len() + 1 < TEAM_MAX {
                 self.team.push(m.clone());
@@ -1085,7 +1151,7 @@ impl Store {
         self.list.iter().find(|p| p.jobs().any(|j| j.qid == qid)).map(|p| p.id)
     }
     fn job_mut(&mut self, qid: u64) -> Option<&mut Job> {
-        self.list.iter_mut().find_map(|p| [p.chief_job.as_mut(), p.work_job.as_mut()].into_iter().flatten().find(|j| j.qid == qid))
+        self.list.iter_mut().find_map(|p| [p.chief_job.as_mut(), p.work_job.as_mut(), p.try_job.as_mut()].into_iter().flatten().find(|j| j.qid == qid))
     }
 
     pub fn run_for(&self, qid: u64) -> Option<RunFor> {
@@ -1144,7 +1210,7 @@ impl Store {
 
 impl Project {
     pub fn jobs(&self) -> impl Iterator<Item = &Job> {
-        self.chief_job.iter().chain(self.work_job.iter())
+        self.chief_job.iter().chain(self.work_job.iter()).chain(self.try_job.iter())
     }
     /// A run of `agent` changed files (its safety copy is `run`).
     pub fn changed(&mut self, agent: u64, run: u64) {

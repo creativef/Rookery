@@ -45,6 +45,9 @@ pub(crate) fn dashboard(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) 
                 }
             });
         });
+        if p.staged() && p.state != State::Reporting {
+            soft(ui, &format!("{}.", p.stage_words()));
+        }
         ui.add_space(4.0);
         tabs(ui, &mut st.tab, &[(Tab::Overview, "Overview".into()), (Tab::List, format!("Done means {}/{}", p.proven(), p.counted())), (Tab::Work, "Work".into()), (Tab::Chief, chief.clone()), (Tab::Folder, "Folder".into())]);
         match st.tab {
@@ -82,6 +85,9 @@ fn more_menu(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
         if p.work_job.is_some() && item(ui, "Stop this step now") {
             app.stop_step_now(p.id);
             app.pause_project(p.id);
+        }
+        if p.stage_holds() && p.state != State::Finished && item(ui, &format!("Start stage {} anyway", p.stage + 1)) {
+            st.sheet = Sheet::Ahead;
         }
         if !matches!(p.state, State::Finished | State::Reporting) && item(ui, "Finish here with a report") {
             st.sheet = Sheet::Wrap;
@@ -155,6 +161,9 @@ fn overview(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
     if !tally.is_empty() {
         soft(ui, &tally.join(", "));
     }
+    if p.staged() {
+        stage_rows(ui, p);
+    }
     h2(ui, "The team");
     for a in crate::projects_scene::crew(p) {
         if person_row(ui, app, a, &doing(p, a)) {
@@ -174,6 +183,42 @@ fn overview(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
         soft(ui, &format!("Waiting for a usage limit. It goes on by itself at {}.", clock(p.not_before)));
     }
     soft(ui, &format!("{} spent. What's left is likely to cost {}.", spent_words(app, p), guess_words(app.project_guess(p))));
+}
+
+/// Every stage with where it stands: one runs, the later ones wait for it.
+fn stage_rows(ui: &mut Ui, p: &Project) {
+    h2(ui, "Stages");
+    for s in 1..=p.stages.len() as u32 {
+        let (word, line) = stage_state(p, s);
+        row3(
+            ui,
+            0.0,
+            |ui| mark(ui, word),
+            |ui| {
+                say(ui, strong(&format!("{s}. {}", p.stage_name(s)), 15.5, if s <= p.stage { CREAM() } else { FOG() }));
+                soft(ui, &line);
+            },
+            |_| {},
+        );
+        ui.add_space(6.0);
+    }
+}
+
+fn stage_state(p: &Project, s: u32) -> (Shown, String) {
+    let lines: Vec<&Item> = p.stage_lines(s).filter(|i| i.st != St::LeftOut).collect();
+    let done = lines.iter().filter(|i| i.st == St::Proven).count();
+    let count = format!("{done} of {} proven", lines.len());
+    if lines.is_empty() {
+        (Shown::LeftOut, "Left out".into())
+    } else if done == lines.len() {
+        (Shown::Proven, "Proven".into())
+    } else if s < p.stage && p.stages[s as usize - 1].without {
+        (Shown::NotStarted, format!("You went on without it. {count}"))
+    } else if s <= p.stage {
+        (Shown::Building, format!("{} {count}", if s < p.stage { "Being tested again." } else if p.state == State::Paused { "Paused here." } else { "Running now." }))
+    } else {
+        (Shown::NotStarted, format!("{}, when stage {} is proven", plural(lines.len(), "line", "lines"), s - 1))
+    }
 }
 
 fn person_row(ui: &mut Ui, app: &App, agent: u64, line: &str) -> bool {
@@ -197,13 +242,20 @@ fn person_row(ui: &mut Ui, app: &App, agent: u64, line: &str) -> bool {
 }
 
 fn lines(ui: &mut Ui, st: &mut Page, p: &Project) {
+    let mut stage = 0;
     for i in &p.items {
+        if p.staged() && i.stage != stage {
+            stage = i.stage;
+            h2(ui, &format!("Stage {stage}: {}", p.stage_name(stage)));
+            soft(ui, &stage_state(p, stage).1);
+        }
         let s = p.shown(i);
         let word = ui.painter().layout_no_wrap(s.words().into(), bold(14.5), tint(s));
         let d = ts(20.0);
         let ink = if s == Shown::LeftOut { FOG() } else { CREAM() };
         let w = (ui.available_width() - d - word.size().x - 40.0).max(80.0);
-        let g = ui.painter().layout(i.text.clone(), plain(15.5), ink, w);
+        let text = if !matches!(s, Shown::Proven | Shown::LeftOut) && p.goes_without_commands(i.n) { format!("{} ({NEEDS_COMMANDS})", i.text) } else { i.text.clone() };
+        let g = ui.painter().layout(text, plain(15.5), ink, w);
         let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), g.size().y.max(d) + 20.0), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(r, 8.0, BG_CARD_HI());
@@ -416,16 +468,9 @@ fn folder_tab(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
             show_file(std::path::Path::new(&p.before), true);
         }
     }
-    if p.commands {
-        ui.add_space(6.0);
-        let mut on = true;
-        said_switch(ui, &mut on, "They may run commands here without asking");
-        if !on {
-            if let Some(q) = app.projects.get_mut(p.id) {
-                q.commands = false;
-            }
-            app.say("They ask again before running anything");
-        }
+    if p.state != State::Finished {
+        h2(ui, "Running commands");
+        commands_choice(ui, app, p);
     }
 }
 
@@ -566,7 +611,7 @@ fn change_card(ui: &mut Ui, app: &mut App, p: &Project) {
         };
         let was = |n: u32| p.item(n).map(|i| i.text.clone()).unwrap_or_default();
         for i in &c.add {
-            line(ui, "New", &i.text);
+            line(ui, &if i.stage > 0 && p.stages.len() + c.stages.len() > 1 { format!("New, in stage {}", i.stage) } else { "New".into() }, &i.text);
         }
         for (n, text, _) in &c.edit {
             line(ui, "Changed", &if was(*n) == *text { format!("{text} (only how it's tested changes)") } else { format!("{text}\nIt was: {}", was(*n)) });
@@ -951,7 +996,8 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
             AskKind::Decide => "Your answer",
             AskKind::Judge => "What should be different?",
             AskKind::Stuck => "A hint, if you have one",
-            AskKind::Allow { .. } => "",
+            AskKind::Allow { .. } | AskKind::Stage(_) => "",
+            AskKind::NoCommands => "How it could be done without, if you know",
             AskKind::Look | AskKind::CheckIn => "Anything to change?",
         };
         if !hint.is_empty() {
@@ -971,6 +1017,12 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
             match &a.kind {
                 AskKind::Do => press(ui, "I've done this", true, Reply::Done),
                 AskKind::Decide => press(ui, "Answer", true, Reply::Done),
+                AskKind::Stage(n) => press(ui, &format!("Start stage {}", n + 1), true, Reply::Yes),
+                AskKind::NoCommands => {
+                    press(ui, "Allow commands", true, Reply::AllowAll);
+                    press(ui, "Try without, with my hint", false, Reply::TryAgain);
+                    press(ui, if a.items.len() == 1 { "Leave it out" } else { "Leave them out" }, false, Reply::LeaveOut);
+                }
                 AskKind::CheckIn => press(ui, "Carry on", true, Reply::Done),
                 AskKind::Look => {
                     try_it(ui, p, "Try it now");
@@ -995,7 +1047,7 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
                     press(ui, "Leave it out", false, Reply::LeaveOut);
                 }
             }
-            if matches!(a.kind, AskKind::Do | AskKind::Decide | AskKind::Stuck) && button(ui, &format!("Ask {}", app.name_of(p.chief)), false).clicked() {
+            if matches!(a.kind, AskKind::Do | AskKind::Decide | AskKind::Stuck | AskKind::Stage(_) | AskKind::NoCommands) && button(ui, &format!("Ask {}", app.name_of(p.chief)), false).clicked() {
                 st.say.insert(p.id, format!("About \u{201c}{}\u{201d}: ", a.title));
                 st.tab = Tab::Chief;
                 ui.memory_mut(|m| m.request_focus(egui::Id::new(("project_say", p.id))));
@@ -1277,6 +1329,18 @@ fn sheet_body(ui: &mut Ui, app: &mut App, st: &mut Page, p: Option<&Project>) ->
                 done = true;
             }
         }
+        (Sheet::Ahead, Some(p)) => {
+            let n = p.stage;
+            title(ui, &format!("Start stage {} anyway?", n + 1));
+            body(ui, &format!("Stage {n} isn't proven yet: {}. What comes next would be built on something nobody has seen work.", p.stage_name(n)));
+            ui.add_space(4.0);
+            soft(ui, "Its open lines stay on the list and are still worked on.");
+            ui.add_space(10.0);
+            if button(ui, &format!("Start stage {}", n + 1), true).clicked() {
+                app.go_on_without_stage(p.id);
+                done = true;
+            }
+        }
         (Sheet::Forget, Some(p)) => {
             title(ui, &format!("Take {} off the street?", p.name));
             body(ui, "Any step in hand is stopped, and the plan and the talk are removed from Rookery. This can't be undone.");
@@ -1359,6 +1423,9 @@ fn line_sheet(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, i: &Item) 
         proof(ui, app, p, f);
     } else if !i.test.is_empty() && s != Shown::LeftOut {
         part(ui, "How it's tested", &i.test);
+    }
+    if !matches!(s, Shown::Proven | Shown::LeftOut) && p.goes_without_commands(i.n) {
+        part(ui, "Commands", "This line needs a command, and you said no to those. You can change that under Folder.");
     }
     if !i.by.is_empty() {
         let names: Vec<String> = i.by.iter().map(|b| app.name_of(*b)).collect();

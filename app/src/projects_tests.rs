@@ -8,15 +8,15 @@ use crate::project_run::{Fill, Reply, Start};
 use crate::projects::*;
 use crate::providers::Provider;
 
-struct Team {
-    app: App,
-    chief: u64,
-    build: u64,
-    test: u64,
-    dir: PathBuf,
+pub(crate) struct Team {
+    pub app: App,
+    pub chief: u64,
+    pub build: u64,
+    pub test: u64,
+    pub dir: PathBuf,
 }
 
-fn team(tag: &str) -> Team {
+pub(crate) fn team(tag: &str) -> Team {
     let dir = std::env::temp_dir().join(format!("rookery-proj-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -28,6 +28,7 @@ fn team(tag: &str) -> Team {
     for (i, role) in [(0, "Chief of staff"), (1, "Builder"), (2, "Tester")] {
         let a = &mut app.agents[i];
         a.provider = Provider::Claude;
+        a.model = "sonnet".into();
         a.role = role.into();
         a.queue.clear();
         a.messages.clear();
@@ -35,23 +36,24 @@ fn team(tag: &str) -> Team {
         ids.push(a.id);
     }
     app.agents.truncate(4);
+    app.agents[3].model = "sonnet".into();
     Team { app, chief: ids[0], build: ids[1], test: ids[2], dir }
 }
 
-fn start(t: &mut Team, check: CheckIn) -> u64 {
+pub(crate) fn start(t: &mut Team, check: CheckIn) -> u64 {
     let s = Start { name: "Mug shop".into(), goal: "A small shop for my mugs".into(), chief: t.chief, mode: Mode::Chief, picked: Vec::new(), check, max_usd: 25.0, folder: None, inputs: Vec::new() };
     t.app.start_project(s).unwrap()
 }
 
 impl Team {
-    fn p(&self, id: u64) -> &Project {
+    pub fn p(&self, id: u64) -> &Project {
         self.app.projects.get(id).unwrap()
     }
-    fn h(&self, id: u64) -> String {
+    pub fn h(&self, id: u64) -> String {
         format!("@{}", self.app.agent_by_id(id).unwrap().handle.trim_start_matches('@'))
     }
     /// The job in hand ends with this answer, as a run would end it.
-    fn end(&mut self, j: &Job, text: &str, error: Option<&str>) {
+    pub fn end(&mut self, j: &Job, text: &str, error: Option<&str>) {
         let o = self.app.flow_jobs.get_mut(&j.qid).expect("the job is owed an answer");
         o.done = true;
         o.text = text.into();
@@ -64,12 +66,12 @@ impl Team {
         self.app.job_costs.push(crate::spend::JobCost { job: j.qid, agent_id: j.agent, cost: 0.25, tokens: 1000, ..Default::default() });
         self.app.tick_projects();
     }
-    fn chief_says(&mut self, id: u64, text: &str) {
+    pub fn chief_says(&mut self, id: u64, text: &str) {
         let j = self.p(id).chief_job.clone().expect("the chief has a job");
         self.end(&j, text, None);
     }
     /// Write files as the running step would, with a safety copy around it.
-    fn writes(&mut self, id: u64, files: &[(&str, &str)]) {
+    pub fn writes(&mut self, id: u64, files: &[(&str, &str)]) {
         let j = self.p(id).work_job.clone().expect("a step runs");
         let folder = self.p(id).folder.clone();
         crate::changes::begin(j.agent, j.qid, &folder, 20);
@@ -80,32 +82,37 @@ impl Team {
         }
         self.app.changes_done(j.agent, Some(id));
     }
-    fn builds(&mut self, id: u64, n: u32, files: &[(&str, &str)]) {
+    pub fn builds(&mut self, id: u64, n: u32, files: &[(&str, &str)]) {
         let j = self.p(id).work_job.clone().expect("a step runs");
         assert_eq!(j.kind, JobKind::Build(n));
         assert_ne!(j.agent, self.chief, "the chief builds nothing");
         self.writes(id, files);
         self.end(&j, "Made it.\n{\"done\": true, \"made\": \"the page\", \"open\": \"work/index.html\"}", None);
     }
-    fn tests_ok(&mut self, id: u64, n: u32) {
+    pub fn tests_ok(&mut self, id: u64, n: u32) {
         let j = self.p(id).work_job.clone().expect("a step runs");
         assert_eq!(j.kind, JobKind::Test(n));
         self.app.projects.did(j.qid, "c1".into(), "Bash".into(), "node check.js".into());
         self.app.projects.got(j.qid, "c1", false, "loaded index.html\n8 of 8 mugs shown\n".into());
         self.end(&j, "{\"result\": \"works\", \"checks\": [{\"did\": \"Counted the mugs.\", \"saw\": \"All there.\", \"quote\": \"8 of 8 mugs shown\"}]}", None);
     }
-    fn plan(&mut self, id: u64) {
+    pub fn plan(&mut self, id: u64) {
         self.chief_says(id, "{\"questions\": []}");
         let (b, t) = (self.h(self.build), self.h(self.test));
         let plan = format!("Here it is:\n```json\n{{\"items\": [{{\"text\": \"The page opens\", \"test\": \"Open it\", \"early\": true, \"builder\": \"{b}\", \"tester\": \"{t}\"}}, {{\"text\": \"8 mugs show\", \"test\": \"Count them\", \"builder\": \"{b}\", \"tester\": \"{t}\", \"after\": [1]}}], \"team\": [{{\"agent\": \"{b}\", \"job\": \"Builds the shop\", \"builds\": true}}, {{\"agent\": \"{t}\", \"job\": \"Tests, and builds nothing\", \"tests\": true}}], \"yours\": []}}\n```");
         self.chief_says(id, &plan);
         assert_eq!(self.p(id).state, State::Plan, "{:?}", self.p(id).trouble);
     }
-    fn shown(&self, id: u64, n: u32) -> Shown {
+    /// The engine being tried gives its one word.
+    pub fn answers(&mut self, id: u64) {
+        let j = self.p(id).try_job.clone().expect("an engine is being tried");
+        self.end(&j, "ready", None);
+    }
+    pub fn shown(&self, id: u64, n: u32) -> Shown {
         let p = self.p(id);
         p.shown(p.item(n).unwrap())
     }
-    fn open(&self, id: u64) -> Vec<Ask> {
+    pub fn open(&self, id: u64) -> Vec<Ask> {
         self.p(id).open_asks().cloned().collect()
     }
 }
@@ -669,6 +676,9 @@ fn a_missing_skill_is_named_in_the_plan_and_only_a_yes_makes_the_agent() {
     crate::creator::make_hire(&mut t.app, "Fennel", "Cuts films", "");
     let a = t.app.agents.last().unwrap();
     assert!(a.name == "Fennel 2" && t.app.agents.iter().filter(|x| x.handle == a.handle).count() == 1);
+    // nobody has seen the new one's engine answer yet
+    assert!(t.app.approve_project(id).unwrap_err().contains("still trying"));
+    t.answers(id);
     t.app.approve_project(id).unwrap();
 }
 
@@ -1237,7 +1247,7 @@ fn a_fix_in_the_persons_own_folder_is_tested_though_the_copy_shows_nothing() {
 // ------------------------------------------------ what each agent is given
 
 impl Team {
-    fn asked_of(&self, id: u64) -> String {
+    pub fn asked_of(&self, id: u64) -> String {
         let j = self.p(id).work_job.clone().expect("a step runs");
         self.app.agent_by_id(j.agent).unwrap().prompts[&j.qid].clone()
     }

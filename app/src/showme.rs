@@ -558,67 +558,23 @@ pub fn record(command: std::path::PathBuf, args: Vec<String>, start_url: String)
     let (tx, crx) = channel::<Cmd>();
     let (etx, rx) = channel::<Ev>();
     let thread = std::thread::spawn(move || {
-        use std::io::{BufRead, Write};
-        let mut child = match std::process::Command::new(&command).args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = etx.send(Ev::Failed(format!("The agent's browser didn't start: {e}")));
-                return;
-            }
-        };
-        let mut input = child.stdin.take().expect("piped");
-        let (ltx, lrx) = channel::<String>();
-        let out = child.stdout.take().expect("piped");
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                if ltx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut n = 0u64;
-        let mut call = |input: &mut std::process::ChildStdin, method: &str, params: Value, wait: Duration| -> Result<Value, String> {
-            n += 1;
-            let msg = json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params});
-            writeln!(input, "{msg}").map_err(|_| "The browser closed.".to_string())?;
-            let until = Instant::now() + wait;
-            loop {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err("The browser didn't answer in time.".into());
-                }
-                match lrx.recv_timeout(left) {
-                    Ok(line) => {
-                        let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                        if v.get("id").and_then(Value::as_u64) == Some(n) {
-                            return Ok(v);
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err("The browser didn't answer in time.".into()),
-                    Err(_) => return Err("The browser closed.".into()),
-                }
-            }
-        };
-        let tool = |call: &mut dyn FnMut(&mut std::process::ChildStdin, &str, Value, Duration) -> Result<Value, String>, input: &mut std::process::ChildStdin, name: &str, a: Value| {
-            call(input, "tools/call", json!({"name": name, "arguments": a}), Duration::from_secs(60))
-        };
-        let begin = (|| -> Result<(), String> {
-            call(&mut input, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "rookery", "version": env!("CARGO_PKG_VERSION")}}), Duration::from_secs(90))?;
-            writeln!(input, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).map_err(|e| e.to_string())?;
+        let begin = (|| {
+            let mut b = crate::engines::browser::Direct::open(&command, &args)?;
             let url = if start_url.is_empty() { "about:blank".to_string() } else { start_url.clone() };
-            let r = tool(&mut call, &mut input, "browser_navigate", json!({"url": url}))?;
+            let r = b.tool("browser_navigate", json!({"url": url}))?;
             if r.pointer("/result/isError").and_then(Value::as_bool) == Some(true) {
                 return Err(format!("The browser couldn't open {url}."));
             }
-            result_of(&tool(&mut call, &mut input, "browser_run_code_unsafe", json!({"code": start_code()}))?)?;
-            Ok(())
+            result_of(&b.tool("browser_run_code_unsafe", json!({"code": start_code()}))?)?;
+            Ok(b)
         })();
-        if let Err(e) = begin {
-            let _ = etx.send(Ev::Failed(e));
-            let _ = child.kill();
-            let _ = child.wait();
-            return;
-        }
+        let mut b = match begin {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = etx.send(Ev::Failed(e));
+                return;
+            }
+        };
         let _ = etx.send(Ev::Started);
         let mut on = true;
         loop {
@@ -628,41 +584,35 @@ pub fn record(command: std::path::PathBuf, args: Vec<String>, start_url: String)
                     Cmd::On(o) if o != on => {
                         on = o;
                         let code = if on { start_code() } else { STOP.to_string() };
-                        let _ = tool(&mut call, &mut input, "browser_run_code_unsafe", json!({"code": code}));
+                        let _ = b.tool("browser_run_code_unsafe", json!({"code": code}));
                     }
                     Cmd::Stop => stop = true,
                     #[cfg(test)]
                     Cmd::Act(code, back) => {
-                        let _ = back.send(tool(&mut call, &mut input, "browser_run_code_unsafe", json!({"code": code})).and_then(|r| result_of(&r)));
+                        let _ = back.send(b.tool("browser_run_code_unsafe", json!({"code": code})).and_then(|r| result_of(&r)));
                     }
                     _ => {}
                 }
             }
-            match tool(&mut call, &mut input, "browser_run_code_unsafe", json!({"code": TAKE})).and_then(|r| result_of(&r)) {
+            match b.tool("browser_run_code_unsafe", json!({"code": TAKE})).and_then(|r| result_of(&r)) {
                 Ok(Value::Array(ev)) if !ev.is_empty() => {
                     let _ = etx.send(Ev::Events(ev));
                 }
                 Ok(_) => {}
-                Err(e) if e.contains("closed") || child.try_wait().ok().flatten().is_some() => {
+                Err(e) if e.contains("closed") || b.gone() => {
                     let _ = etx.send(Ev::Failed("The browser window was closed.".into()));
                     break;
                 }
                 Err(_) => {}
             }
             if stop {
-                let _ = tool(&mut call, &mut input, "browser_run_code_unsafe", json!({"code": STOP}));
+                let _ = b.tool("browser_run_code_unsafe", json!({"code": STOP}));
                 let _ = etx.send(Ev::Ended);
                 break;
             }
             std::thread::sleep(Duration::from_millis(450));
         }
-        drop(input);
-        let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until && child.try_wait().ok().flatten().is_none() {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
+        b.close();
     });
     Recorder { tx, rx, thread: Some(thread) }
 }

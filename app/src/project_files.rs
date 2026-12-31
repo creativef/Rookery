@@ -418,7 +418,12 @@ impl Project {
 
     pub fn write_plan(&self, name_of: &dyn Fn(u64) -> String) {
         let mut t = format!("# {}\n\n{}\n\nLed by {}. Spend at most ${:.2}. Checks in: {}.\n\n## Done means\n\n", self.name, self.goal, name_of(self.chief), self.max_usd, self.check.words().to_lowercase());
+        let mut stage = 0;
         for (k, i) in self.items.iter().enumerate() {
+            if self.staged() && i.stage != stage {
+                stage = i.stage;
+                t.push_str(&format!("{}### Stage {stage}: {}\n\n", if k == 0 { "" } else { "\n" }, self.stage_name(stage)));
+            }
             let who = if i.judge { format!("Built by {}. You say whether it's right.", name_of(i.builder)) } else { format!("Built by {}, tested by {}.", name_of(i.builder), name_of(i.tester)) };
             t.push_str(&format!("{}. {}{}\n   How it's tested: {}\n   {who}\n", k + 1, i.text, if i.st == St::LeftOut { " (left out)" } else { "" }, i.test));
         }
@@ -426,6 +431,13 @@ impl Project {
         t.push_str(&format!("- {}: runs the project and builds nothing\n", name_of(self.chief)));
         for m in &self.team {
             t.push_str(&format!("- {}: {}\n", name_of(m.agent), m.job));
+        }
+        let tried: Vec<_> = self.trials.iter().filter(|t| !t.found.open()).collect();
+        if !tried.is_empty() {
+            t.push_str("\n## What Rookery tried before the start\n\n");
+            for x in tried {
+                t.push_str(&format!("- {}{}: {}. {}\n", if x.agent == 0 { String::new() } else { format!("{}, ", name_of(x.agent)) }, x.need.words(), x.found.words().to_lowercase(), x.why));
+            }
         }
         if !self.known().is_empty() {
             t.push_str(&format!("\n## What you decided\n{}", self.known().trim_start().trim_start_matches("What the person has decided:")));

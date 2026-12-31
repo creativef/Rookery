@@ -216,7 +216,7 @@ fn tab_walk(view: &str) -> (usize, usize, Vec<String>) {
 #[test]
 fn tab_reaches_every_control_and_a_ring_shows_where_the_focus_is() {
     let mut problems = Vec::new();
-    for view in ["david-chat", "david-room-files", "david-room-files-panel", "david-usage", "work", "library", "workflows", "settings", "schedule-demo", "nightshift-setup", "nightshift-report", "settings-doctor", "room-discuss", "library-tables", "browser-human", "projects", "project-new-pick", "project-plan", "project-plan-team", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-dash-folder", "project-proof", "project-finished"] {
+    for view in ["david-chat", "david-room-files", "david-room-files-panel", "david-usage", "work", "library", "workflows", "settings", "schedule-demo", "nightshift-setup", "nightshift-report", "settings-doctor", "room-discuss", "library-tables", "browser-human", "projects", "project-new-pick", "project-plan", "project-plan-team", "project-plan-tools", "project-plan-tools-no", "project-plan-signin", "project-no-commands", "project-stage-empty", "project-ahead", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-dash-folder", "project-proof", "project-finished"] {
         let (focusable, reached, no_ring) = tab_walk(view);
         if reached < focusable {
             problems.push(format!("{view}: Tab reached {reached} of {focusable} controls"));
@@ -282,7 +282,7 @@ fn texts_and_fills(s: &Shape, texts: &mut Vec<(usize, Rect, egui::Color32, Strin
 /// every accent: at least 4.5:1.
 #[test]
 fn words_on_a_filled_button_read_at_four_and_a_half_to_one_in_both_modes() {
-    let views = ["nightshift-setup", "nightshift-plan", "new", "edit", "edit-backups", "room-discuss", "changes-secondop", "browser-human", "david-chat", "room-board", "projects", "project-new", "project-plan-team", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-money"];
+    let views = ["nightshift-setup", "nightshift-plan", "new", "edit", "edit-backups", "room-discuss", "changes-secondop", "browser-human", "david-chat", "room-board", "projects", "project-new", "project-plan-team", "project-plan-tools", "project-plan-tools-no", "project-plan-signin", "project-no-commands", "project-stage-empty", "project-ahead", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-money"];
     let mut bad = Vec::new();
     let mut seen = 0;
     for dark in [false, true] {

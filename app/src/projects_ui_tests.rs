@@ -317,3 +317,37 @@ fn the_lines_and_the_instructions_open_on_the_card() {
     h.press("Hide the lines that need Sorrel");
     assert!(!h.page().unfolded.contains(&(612, false)));
 }
+
+#[test]
+fn commands_have_to_be_chosen_and_whats_missing_takes_an_approve_anyway() {
+    let mut h = Hand::on("project-plan-choose");
+    h.size.y = 3600.0;
+    assert!(h.find("Approve").is_none(), "not before the choice");
+    h.press("Choose about commands");
+    assert!(h.page().plan == crate::projects_ui::PlanTab::Tools && h.p().commands_said.is_none(), "it only leads there");
+    let n = h.run(vec![]);
+    let picked = |n: &Node| n.name().is_some_and(|x| x.starts_with("Commands in this project's folder")) && n.toggled() == Some(egui::accesskit::Toggled::True);
+    assert!(!n.iter().any(picked), "nothing is chosen beforehand");
+    h.press("Commands in this project's folder: No commands");
+    assert!(h.p().commands_said == Some(false) && !h.p().commands && h.p().state == State::Plan);
+    assert!(h.find("Approve and start").is_none());
+    h.press("Approve anyway");
+    assert!(h.p().state == State::Running && h.p().decided.iter().any(|d| d.contains("wasn't in reach")));
+}
+
+#[test]
+fn whats_missing_can_be_tried_again_and_commands_changed_later() {
+    let mut h = Hand::on("project-plan-tools-no");
+    h.size.y = 3600.0;
+    h.press("Try again: Tansy, the program node");
+    assert!(h.p().trying() && h.find("Approve anyway").is_none(), "it waits for the answer");
+    h.press("Skip what's still being tried");
+    assert!(!h.p().trying());
+    let mut h = Hand::on("project-dash-folder-no");
+    h.size.y = 3000.0;
+    h.press("Commands in this project's folder: Yes, allow commands");
+    assert!(h.p().commands && h.p().asks.iter().all(|a| a.answer.is_some()), "and the card about it is gone");
+    let mut h = Hand::on("project-ahead");
+    h.press("Start stage 4");
+    assert!(h.p().stages[2].without && h.page().sheet == Sheet::None);
+}

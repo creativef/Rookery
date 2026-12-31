@@ -52,7 +52,7 @@ pub struct Start {
 const RULES: &str = "You work for the person in one of Rookery's projects. Stay inside this project's folder, which is where you are now. Don't message other agents: Rookery hands the work on. Nothing that sends, buys, publishes or deletes anything outside this folder: say that the person has to do it. Never write out a key or password.";
 
 /// What no agent can do in a project, for whoever plans and tests.
-const CANT: &str = "What agents can't do here: open the browser's own pages (such as chrome://extensions) or add an extension to it, use the person's own browser, use other apps on this Mac, or sign in to anything themselves. An agent with a browser can call ask_person_to_sign_in: the person then signs in, in the agent's own browser window, and the agent carries on from there. Files they can always read and change in the folder; commands run only with the person's yes, which Rookery asks for on a card. With that yes, a test script can start a browser of its own, add an extension there and try it on a stand-in page.";
+const CANT: &str = "What agents can't do here: open the browser's own pages (such as chrome://extensions) or add an extension to it, use the person's own browser, use other apps on this Mac, or sign in to anything themselves. An agent with a browser can call ask_person_to_sign_in: the person then signs in, in the agent's own browser window, and the agent carries on from there. Files they can always read and change in the folder; commands run only with the person's yes, which Rookery asks for once, with the plan. With that yes, a test script can start a browser of its own, add an extension there and try it on a stand-in page.";
 /// For everyone who builds or tests.
 const HONEST: &str = "Don't build on a guess about something outside this folder, such as how a website, a service or a file format is made. Look at the real thing. If you can't, say in \"made\" or \"problems\" what you couldn't check. Test data made from the same guess proves nothing.\nOnly ask the person for what no agent can do. Never ask them to change, fix, delete or write down work in this folder.";
 
@@ -131,7 +131,7 @@ impl App {
     }
 
     /// Give the chief a job. It never changes a file.
-    fn chief_job(&mut self, i: usize, kind: JobKind, prompt: String) {
+    pub(crate) fn chief_job(&mut self, i: usize, kind: JobKind, prompt: String) {
         let chief = self.projects.list[i].chief;
         // one job at a time: an older one is stopped, and what it cost counts
         if let Some(old) = self.projects.list[i].chief_job.take() {
@@ -164,12 +164,15 @@ impl App {
     pub fn questions_done(&mut self, id: u64) {
         let Some(i) = self.pi(id) else { return };
         if self.projects.list[i].state == State::Questions {
-            self.write_plan(i, "");
+            self.projects.list[i].resent = 0;
+            self.write_plan(i, "", "");
         }
     }
 
     /// Ask for the plan, or for a new one with the person's remarks.
-    fn write_plan(&mut self, i: usize, remarks: &str) {
+    /// `faults` is what Rookery sends it back for.
+    fn write_plan(&mut self, i: usize, remarks: &str, faults: &str) {
+        self.stop_tries(i);
         let (chief, mode) = (self.projects.list[i].chief, self.projects.list[i].mode);
         let picked: Vec<Member> = self.projects.list[i].team.iter().filter(|m| m.mine).cloned().collect();
         let who: Vec<String> = self
@@ -188,14 +191,27 @@ impl App {
             Mode::Mix => "Keep the ones the person wants on it, and fill in the rest from this list.",
         };
         let p = &mut self.projects.list[i];
-        let old = if p.items.is_empty() || remarks.is_empty() {
-            String::new()
-        } else {
-            format!("\nYour last plan:\n{}\n\nWhat the person wants changed:\n{}\n", p.items.iter().map(|x| format!("{}. {}", x.n, x.text)).collect::<Vec<_>>().join("\n"), crate::guard::quote(remarks))
+        let mut old = String::new();
+        if !p.items.is_empty() && !(remarks.is_empty() && faults.is_empty()) {
+            let row = |x: &Item| format!("{}. {}{} (test: {})", x.n, if x.stage > 0 { format!("[stage {}] ", x.stage) } else { String::new() }, x.text, crate::truncate(&x.test, 300));
+            old = format!("\nYour last plan:\n{}\n{}", p.items.iter().map(row).collect::<Vec<_>>().join("\n"), p.tried_part(0));
+            if !remarks.is_empty() {
+                old.push_str(&format!("\nWhat the person wants changed:\n{}\n", crate::guard::quote(remarks)));
+            }
+            if !faults.is_empty() {
+                old.push_str(&format!("\n{}\nRookery sent it back before the person saw it. Change this, and keep everything else, also what the person asked for before:\n{faults}\n", p.said_lately()));
+            }
+        }
+        let commands = match p.commands_said {
+            Some(true) => " The person allows commands in this project.",
+            Some(false) => " The person said no to commands in this project, so plan work and tests that need none, and say in the test what can't be shown that way.",
+            None => "",
         };
         p.state = State::Planning;
         let prompt = format!(
-            "{RULES}\n\nYou are the chief of staff for this project. Write the plan. The person reads it and approves it before anyone starts. You don't build or test anything yourself.\n\nThe goal, in the person's words:\n{goal}\n{known}\n{given}\n\nWho there is. {team_rule} At most {max} of them, because a team is {six} with you, and every agent you draft in \"missing\" takes one of those {max} places too.\n{who}\n{old}\nHow it works, so plan for it:\n- \"items\" is the list of what must be true when it's finished, in plain words the person would use. Each is something one agent can make in one go, and another can try out and see working or not. 3 to {items} items, in the order they should be made. The last is one full run from start to finish, by someone using the whole thing.\n- Vague wishes (\"nice\", \"fast\", \"professional\") become something that can be checked, with a number or a clear yes or no. What only the person can judge, such as taste, gets \"judge\": true.\n- \"test\" says exactly what the tester does and what they must see. Testing means using the thing: running it, opening it, sending it something. Set \"by_reading\": true only when reading really is the test, such as proofreading.\n- {CANT} So write each \"test\" as something the tester you name can really do with that. What only the person can try, put in \"yours\" with exact steps, and give the item a test an agent can do as well. Test with as much as the person will really have, so more than fits on one screen or one page: a small sample hides what's missing.\n- When the work depends on something outside the folder, such as a live website, whoever builds it needs a browser to look at it.\n- Whoever builds an item can't test it. Pick testers who are careful, and say who builds and who tests.\n- Everyone in \"team\" builds or tests at least one item. Leave out anyone who'd have nothing to do.\n- \"after\" lists the numbers of the items it can't start without. Leave out what isn't really needed, so work can go on elsewhere.\n- Mark one item \"early\": true: the first point where the person could open the thing and try it.\n- \"yours\" is only what the agents truly can't do: accounts, payments, keys, signing, a choice that's the person's to make. Who is on the team and who does what never goes there: that's what \"team\" and \"missing\" are for. Give exact steps they can follow, how long it takes, and which items it holds up. A payment or anything live is tested in test mode only.\n- Everything the team makes goes in {work}.\n- Compare the work with what the agents are for. When an item needs a skill none of them has, don't quietly give it to someone unsuited: put the skill in \"missing\", with the items that need it and a draft of an agent who has it. The person decides whether to make that agent, use someone they have, or go without. Draft as few as you can: when one agent could have two of the missing skills, draft one agent for both. The team you list and your drafts together are at most {max}, and somebody has to be left to test. Still name the closest agent on the item, in case they go without, and pick one who's on the team anyway. Leave \"missing\" empty when the agents there can do it all.\n\nReply with only this JSON:\n{{\"items\": [{{\"text\": \"...\", \"test\": \"...\", \"by_reading\": false, \"judge\": false, \"early\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"team\": [{{\"agent\": \"@handle\", \"job\": \"what they do here, in under 10 words\", \"builds\": true, \"tests\": false}}], \"yours\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 10, \"holds_up\": [2]}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
+            "{RULES}\n\nYou are the chief of staff for this project. Write the plan. The person reads it and approves it before anyone starts. You don't build or test anything yourself.\n\nThe goal, in the person's words:\n{goal}\n{known}\n{given}\n\nWho there is. {team_rule} At most {max} of them, because a team is {six} with you, and every agent you draft in \"missing\" takes one of those {max} places too.\n{who}\n{old}\nHow it works, so plan for it:\n- \"items\" is the list of what must be true when it's finished, in plain words the person would use. Each is something one agent can make in one go, and another can try out and see working or not. 3 to {items} items, in the order they should be made. One item is one thing: never several with \"and\", never a list of ten. The last is one full run from start to finish, by someone using the whole thing.\n- The work goes in stages, and nothing of a later stage starts until everything in the one before it is proven. Stage 1 is the smallest version that proves the hardest, riskiest part, on real content and as much of it as the person has: 1 to {first} items. If that can't work, nothing else matters, so don't start with what's easy. A later stage has {more} items at most. Give each item its \"stage\", and say in \"stages\" what each one proves, in under 12 words. A small project can be one stage.
+- Vague wishes (\"nice\", \"fast\", \"professional\") become something that can be checked, with a number or a clear yes or no. What only the person can judge, such as taste, gets \"judge\": true.\n- \"test\" says exactly what the tester does and what they must see. Testing means using the thing: running it, opening it, sending it something. Set \"by_reading\": true only when reading really is the test, such as proofreading.\n- {CANT} So write each \"test\" as something the tester you name can really do with that. What only the person can try, put in \"yours\" with exact steps, and give the item a test an agent can do as well. Test with as much as the person will really have, so more than fits on one screen or one page: a small sample hides what's missing.\n- When the work depends on something outside the folder, such as a live website, whoever builds it needs a browser to look at it.\n- List in \"needs\" what each agent needs to do its items, for building and for testing: the programs it starts, by their plain names; whether it needs its browser; the pages it has to open, and whether it must be signed in there; and the commands it has to run, such as the one that starts the tests. Rookery tries these before the person says yes, and asks once about commands. Leave out what nobody needs, and never put a key or password there.{commands}
+- Whoever builds an item can't test it. Pick testers who are careful, and say who builds and who tests.\n- Everyone in \"team\" builds or tests at least one item. Leave out anyone who'd have nothing to do.\n- \"after\" lists the numbers of the items it can't start without. Leave out what isn't really needed, so work can go on elsewhere.\n- Mark one item \"early\": true: the first point where the person could open the thing and try it.\n- \"yours\" is only what the agents truly can't do: accounts, payments, keys, signing, a choice that's the person's to make. Who is on the team and who does what never goes there: that's what \"team\" and \"missing\" are for. Give exact steps they can follow, how long it takes, and which items it holds up. A payment or anything live is tested in test mode only.\n- Everything the team makes goes in {work}.\n- Compare the work with what the agents are for. When an item needs a skill none of them has, don't quietly give it to someone unsuited: put the skill in \"missing\", with the items that need it and a draft of an agent who has it. The person decides whether to make that agent, use someone they have, or go without. Draft as few as you can: when one agent could have two of the missing skills, draft one agent for both. The team you list and your drafts together are at most {max}, and somebody has to be left to test. Still name the closest agent on the item, in case they go without, and pick one who's on the team anyway. Leave \"missing\" empty when the agents there can do it all.\n\nReply with only this JSON:\n{{\"items\": [{{\"text\": \"...\", \"test\": \"...\", \"by_reading\": false, \"judge\": false, \"early\": false, \"stage\": 1, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"stages\": [{{\"proves\": \"...\"}}], \"needs\": [{{\"agent\": \"@handle\", \"items\": [1], \"programs\": [\"node\"], \"browser\": false, \"pages\": [{{\"url\": \"https://...\", \"signed_in\": false}}], \"commands\": [\"...\"]}}], \"team\": [{{\"agent\": \"@handle\", \"job\": \"what they do here, in under 10 words\", \"builds\": true, \"tests\": false}}], \"yours\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 10, \"holds_up\": [2]}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
             goal = crate::guard::quote(&p.goal),
             known = p.known(),
             given = p.given_list(),
@@ -203,6 +219,8 @@ impl App {
             six = TEAM_MAX,
             who = if who.is_empty() { "(nobody yet)".to_string() } else { who.join("\n") },
             items = ITEMS_MAX,
+            first = crate::project_stages::FIRST_MAX,
+            more = crate::project_stages::STAGE_MAX,
             work = if p.own_folder { "this folder, where it belongs".to_string() } else { "the work/ folder".to_string() },
         );
         self.chief_job(i, JobKind::Plan, prompt);
@@ -247,8 +265,24 @@ impl App {
             }
             None => items.push(Item { n, text: "One full run works from start to finish".into(), test: "Use the whole thing as its user would, from the first step to the last, with everything switched on.".into(), full: true, ..Default::default() }),
         }
-        // one early look: the first one marked, else about a third in
-        let mark = items.iter().position(|x| x.early).unwrap_or((items.len() / 3).min(items.len().saturating_sub(2)));
+        let mut stages = crate::project_stages::stages_of(v, &mut items);
+        let wrong = crate::project_stages::faults(&items, &stages);
+        if !wrong.is_empty() && self.projects.list[i].resent < crate::project_stages::RESEND {
+            let p = &mut self.projects.list[i];
+            p.resent += 1;
+            p.items = items;
+            self.write_plan(i, "", &wrong.iter().map(|w| format!("- {w}")).collect::<Vec<_>>().join("\n"));
+            return Ok(());
+        }
+        if !wrong.is_empty() {
+            crate::project_stages::split(&mut items, &mut stages);
+        }
+        let last = stages.len() as u32;
+        items.iter_mut().filter(|x| x.full).for_each(|x| x.stage = last);
+        // one early look: the first one marked, else the first piece when
+        // there are stages, else about a third in
+        let piece = if last > 1 { items.iter().rposition(|x| x.stage == 1) } else { None };
+        let mark = items.iter().position(|x| x.early).or(piece).unwrap_or((items.len() / 3).min(items.len().saturating_sub(2)));
         for (k, x) in items.iter_mut().enumerate() {
             x.early = k == mark && !x.full;
         }
@@ -294,8 +328,14 @@ impl App {
                 .into();
             }
         }
+        let wants = crate::project_try::wants_of(v, &items, |h| self.agent_called(h));
+        let wrote = self.engine_of(chief);
         let p = &mut self.projects.list[i];
         p.items = items;
+        p.stages = stages;
+        p.stage = 1;
+        p.wants = wants;
+        p.wrote = wrote;
         p.team = team;
         p.yours = v["yours"].as_array().map(|a| a.iter().filter_map(yours_of).take(8).collect()).unwrap_or_default();
         p.settle_team();
@@ -353,9 +393,20 @@ impl App {
         ((a.0 - b.0).max(0.0), a.1.saturating_sub(b.1))
     }
 
-    /// The person approved the plan.
+    /// The person approved the plan, with everything it needs in reach.
     pub fn approve_project(&mut self, id: u64) -> Result<(), String> {
+        self.approve(id, false)
+    }
+    /// They approved it knowing what can't be reached.
+    pub fn approve_anyway(&mut self, id: u64) -> Result<(), String> {
+        self.approve(id, true)
+    }
+    fn approve(&mut self, id: u64, anyway: bool) -> Result<(), String> {
         let i = self.pi(id).ok_or("That project is gone.")?;
+        if self.projects.list[i].state == State::Plan && !self.projects.demo {
+            // the team may have changed a moment ago
+            self.tick_tries(i, crate::mail::now_secs());
+        }
         let p = &mut self.projects.list[i];
         if p.state != State::Plan {
             return Err("The plan isn't ready yet.".into());
@@ -375,12 +426,38 @@ impl App {
         if let Some(h) = p.hires.first() {
             return Err(format!("Nobody here can {}. Choose under Team what to do about it.", h.skill));
         }
+        if p.trying() {
+            return Err("Rookery is still trying what they need. Wait a moment, or skip what's left under Tools.".into());
+        }
+        if p.commands_open() {
+            return Err("Choose under Tools whether they may run commands.".into());
+        }
+        let unmet: Vec<(u64, String)> = p.unmet().map(|t| (t.agent, format!("{}: {}. {}", t.need.words(), t.found.words().to_lowercase(), t.why))).collect();
+        if !unmet.is_empty() && !anyway {
+            return Err("Something they need isn't there yet. Look under Tools, or approve anyway.".into());
+        }
+        p.tidy_stages();
         p.make_folder()?;
         p.keep_before()?;
+        self.stop_tries(i);
+        let unmet: Vec<String> = unmet.into_iter().map(|(a, w)| if a == 0 { w } else { format!("{}: {w}", self.name_of(a)) }).collect();
+        let p = &mut self.projects.list[i];
+        if !p.stages.is_empty() {
+            p.stage = 1;
+        }
         p.state = State::Running;
         p.started = crate::mail::now_secs();
         let n = p.counted();
-        p.history.push((p.started, format!("the plan: {n} things to prove, up to ${:.0}", p.max_usd)));
+        let may = match p.commands_said {
+            Some(true) => ", with commands in this folder",
+            Some(false) => ", without commands",
+            None => "",
+        };
+        p.history.push((p.started, format!("the plan: {n} things to prove, up to ${:.0}{may}", p.max_usd)));
+        if !unmet.is_empty() {
+            p.history.push((p.started, format!("starting without: {}", unmet.join("; "))));
+            p.decided.push(format!("They approved the plan knowing that this wasn't in reach then: {}", unmet.join("; ")));
+        }
         p.log("Everyone knows their part. I'll write here when something is proven, and ask you when I need you.");
         for y in p.yours.clone() {
             let items = y.items.iter().copied().filter(|n| there.contains(n)).collect();
@@ -398,7 +475,8 @@ impl App {
             let (clean, _) = crate::guard::scrub(remarks.trim());
             self.projects.list[i].talk.push(Line { who: 0, at, text: clean.clone() });
             self.projects.list[i].heard = self.projects.list[i].talk.len();
-            self.write_plan(i, &clean);
+            self.projects.list[i].resent = 0;
+            self.write_plan(i, &clean, "");
         }
     }
 
@@ -411,7 +489,7 @@ impl App {
             State::Planning => {
                 // a new plan is still owed what they asked to change
                 let said = self.projects.list[i].talk.iter().rev().find(|l| l.who == 0).map(|l| l.text.clone()).unwrap_or_default();
-                self.write_plan(i, &said);
+                self.write_plan(i, &said, "");
             }
             State::Reporting => self.ask_report(i),
             _ => {
@@ -420,7 +498,7 @@ impl App {
         }
     }
 
-    fn papers(&mut self, i: usize) {
+    pub(crate) fn papers(&mut self, i: usize) {
         let names: std::collections::HashMap<u64, String> = self.agents.iter().map(|a| (a.id, a.name.clone())).collect();
         let name_of = move |id: u64| names.get(&id).cloned().unwrap_or_else(|| "someone who left".into());
         let p = &self.projects.list[i];
@@ -430,7 +508,7 @@ impl App {
 
     // ---------------------------------------------------------- asks
 
-    fn new_ask(&mut self, i: usize, mut a: Ask) {
+    pub(crate) fn new_ask(&mut self, i: usize, mut a: Ask) {
         self.seed_counter += 1;
         a.id = self.seed_counter;
         a.at = crate::mail::now_secs();
@@ -466,6 +544,7 @@ impl App {
             (AskKind::Allow { grant, detail, .. }, Reply::AllowOnce | Reply::AllowAll) => {
                 if reply == Reply::AllowAll {
                     p.commands = true;
+                    p.commands_said = Some(true);
                     p.history.push((crate::mail::now_secs(), "commands in this project's folder, without asking each time".into()));
                     said = "Allowed, and commands in this project no longer ask".into();
                 } else {
@@ -556,6 +635,36 @@ impl App {
                 p.decided.push(format!("{} They said: {words}", a.title));
             }
             (AskKind::Look | AskKind::CheckIn, _) => said = "Carry on".into(),
+            (AskKind::Stage(n), _) => {
+                said = "Go on".into();
+                if let Some(s) = p.stages.get_mut((*n as usize).wrapping_sub(1)) {
+                    s.without = true;
+                }
+            }
+            (AskKind::NoCommands, Reply::AllowAll) => {
+                self.choose_commands(id, true);
+                return Ok(());
+            }
+            (AskKind::NoCommands, Reply::LeaveOut) => {
+                said = "Left out".into();
+                for n in &a.items {
+                    if let Some(x) = p.item_mut(*n) {
+                        x.st = St::LeftOut;
+                    }
+                }
+            }
+            (AskKind::NoCommands, _) => {
+                if words.is_empty() {
+                    return Err("Say how it could be done without commands.".into());
+                }
+                for n in &a.items {
+                    if let Some(x) = p.item_mut(*n) {
+                        x.afresh();
+                        x.problems.push(format!("It has to work without commands. A hint from the person: {words}"));
+                        x.st = if x.st == St::Todo { St::Todo } else { St::Fix };
+                    }
+                }
+            }
         }
         if !words.is_empty() {
             said = if said.is_empty() { words.clone() } else { format!("{said}. {words}") };
@@ -767,9 +876,14 @@ impl App {
         p.goal = goal.trim().to_string();
         p.questions.clear();
         p.items.clear();
+        p.stages.clear();
+        p.wants.clear();
         p.yours.clear();
         p.hires.clear();
+        p.resent = 0;
         p.team.retain(|m| m.mine);
+        self.stop_tries(i);
+        self.projects.list[i].trials.clear();
         self.ask_questions(i);
     }
 
@@ -802,7 +916,7 @@ impl App {
             .items
             .iter()
             .map(|x| {
-                let mut r = format!("{}. {} [{}; built by {}, tested by {}]", x.n, x.text, p.shown(x).words(), self.handle_of(x.builder), if x.judge { "the person".into() } else { self.handle_of(x.tester) });
+                let mut r = format!("{}. {}{} [{}; built by {}, tested by {}]", x.n, if p.staged() { format!("(stage {}) ", x.stage) } else { String::new() }, x.text, p.shown(x).words(), self.handle_of(x.builder), if x.judge { "the person".into() } else { self.handle_of(x.tester) });
                 if !x.problems.is_empty() && x.st != St::Proven {
                     r.push_str(&format!(" Wrong now: {}", crate::truncate(&x.problems.join("; "), 600)));
                     if let Some(s) = x.saw.last() {
@@ -816,11 +930,12 @@ impl App {
         let team: Vec<String> = p.team.iter().map(|m| format!("- {} {}: {}", self.handle_of(m.agent), self.name_of(m.agent), m.job)).collect();
         let others: Vec<String> = self.agents.iter().filter(|a| !a.archived && a.provider.is_real() && a.id != p.chief && p.member(a.id).is_none()).take(12).map(|a| format!("- @{} {}: {}", a.handle.trim_start_matches('@'), a.name, crate::truncate(&a.role, 80))).collect();
         format!(
-            "The goal:\n{}\n{}\n{}\n\nThe list:\n{}\n\nThe team:\n{}\n\nNot on the team:\n{}\n\nWaiting for the person:\n{}\n\nSpent: {} of ${:.2}.{}",
+            "The goal:\n{}\n{}\n{}\n\nThe list:\n{}\n{}\n\nThe team:\n{}\n\nNot on the team:\n{}\n\nWaiting for the person:\n{}\n\nSpent: {} of ${:.2}.{}",
             crate::guard::quote(&p.goal),
             p.known(),
             p.given_list(),
             rows.join("\n"),
+            if p.staged() && p.state.started() { format!("\nWhat runs now is {}. Nothing of a later stage starts before it's proven, unless the person says so.", p.stage_words()) } else { String::new() },
             team.join("\n"),
             if others.is_empty() { "nobody".into() } else { others.join("\n") },
             if asks.is_empty() { "nothing".into() } else { asks.join("\n") },
@@ -840,10 +955,12 @@ impl App {
         let before: Vec<String> = p.talk[..from].iter().rev().take(8).rev().map(|l| format!("{}: {}", if l.who == 0 { "The person" } else { "You" }, crate::truncate(&l.text, 300))).collect();
         let learned = learned_part(p);
         let prompt = format!(
-            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nYour words start no work. When something on the list doesn't work, or the person wants it fixed, put it in \"fix\": it goes back to its builder at once, with what you write in \"what\". Never say that an agent will do something unless it's in \"fix\" or \"change\"; if you put it in neither, say that nothing starts by itself. Before you ask the person to look something up or do it, read what the testers wrote in proof/, and never ask them for work an agent here can do.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. A team is {six} at most, you included, and each agent you draft takes a place. There {left} now, and when it's full the person picks who steps aside. So draft as few as you can, and one agent for two skills when one could have both. Otherwise leave \"missing\" empty.\n\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"fix\": [{{\"n\": 3, \"what\": \"what's wrong, and what it has to do\"}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
+            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nYour words start no work. When something on the list doesn't work, or the person wants it fixed, put it in \"fix\": it goes back to its builder at once, with what you write in \"what\". Never say that an agent will do something unless it's in \"fix\" or \"change\"; if you put it in neither, say that nothing starts by itself. Before you ask the person to look something up or do it, read what the testers wrote in proof/, and never ask them for work an agent here can do.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. A team is {six} at most, you included, and each agent you draft takes a place. There {left} now, and when it's full the person picks who steps aside. So draft as few as you can, and one agent for two skills when one could have both. Otherwise leave \"missing\" empty.\n{staged}\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]{stage}}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"fix\": [{{\"n\": 3, \"what\": \"what's wrong, and what it has to do\"}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
             self.digest(i),
             if before.is_empty() { "(nothing yet)".into() } else { before.join("\n") },
             crate::guard::quote(&new.join("\n\n")),
+            staged = if p.stages.is_empty() { String::new() } else { format!("The list goes in stages of {} new lines at most, and there are {} now. Give each line you add its \"stage\"; a number after the last one makes a new stage. One line is one thing.\n", crate::project_stages::STAGE_MAX, p.stages.len()) },
+            stage = if p.stages.is_empty() { "" } else { ", \"stage\": 2" },
             six = TEAM_MAX,
             left = match TEAM_MAX.saturating_sub(p.team.len() + 1) {
                 0 => "are no free places".to_string(),
@@ -860,11 +977,13 @@ impl App {
         let list = |k: &str| c[k].as_array().cloned().unwrap_or_default();
         let mut out = Change { why: text_of(c, "why", 400), ..Default::default() };
         let room = ITEMS_MAX.saturating_sub(p.counted());
+        let mut said = Vec::new();
         for x in list("add").iter().take(room) {
             let text = text_of(x, "text", LINE_MAX);
             if text.is_empty() {
                 continue;
             }
+            said.push(x["stage"].as_u64().map(|s| s.min(99) as u32));
             out.add.push(Item {
                 text,
                 test: text_of(x, "test", TEST_MAX),
@@ -886,6 +1005,7 @@ impl App {
             }
         }
         out.remove = numbers_of(c, "remove").into_iter().filter(|n| p.item(*n).is_some_and(|x| !x.full && x.st != St::LeftOut)).collect();
+        crate::project_stages::place(p, &mut out, &said, &texts_of(c, "stages", 8));
         for x in list("agents") {
             let Some(agent) = self.agent_called(x["agent"].as_str().unwrap_or("")) else { continue };
             if agent != p.chief && p.member(agent).is_none() && p.team.len() + out.team.len() + 1 < TEAM_MAX {
@@ -1004,7 +1124,7 @@ impl App {
             self.projects.list[i].log("Stopped that step. What it did so far is kept, and it starts again when you carry on.");
         }
     }
-    fn stop_step(&mut self, i: usize, j: Job) {
+    pub(crate) fn stop_step(&mut self, i: usize, j: Job) {
         self.stop_job(j.agent, j.qid);
         // stop_job may have added the changes it made
         let j = self.projects.list[i].work_job.take().unwrap_or(j);
@@ -1031,6 +1151,7 @@ impl App {
     /// Take a project off the list. Its folder stays where it is.
     pub fn forget_project(&mut self, id: u64) {
         let Some(i) = self.pi(id) else { return };
+        self.stop_tries(i);
         let jobs: Vec<Job> = self.projects.list[i].jobs().cloned().collect();
         for j in jobs {
             self.stop_job(j.agent, j.qid);
@@ -1086,8 +1207,10 @@ impl App {
                     self.talk_now(i);
                 }
             }
-            if self.projects.list[i].state == State::Running {
-                self.next(i, now);
+            match self.projects.list[i].state {
+                State::Running => self.next(i, now),
+                State::Plan => self.tick_tries(i, now),
+                _ => {}
             }
         }
     }
@@ -1109,7 +1232,7 @@ impl App {
     }
 
     /// How a job ended, if it has.
-    fn ended(&mut self, j: &Job) -> Option<JobOut> {
+    pub(crate) fn ended(&mut self, j: &Job) -> Option<JobOut> {
         let alive = self.job_alive(j.agent, j.qid);
         match self.flow_jobs.get(&j.qid) {
             Some(o) if o.done => self.flow_jobs.remove(&j.qid),
@@ -1149,7 +1272,7 @@ impl App {
                     .map(|a| a.iter().map(|x| Question { text: text_of(x, "text", 200), options: texts_of(x, "options", 4), answer: String::new() }).filter(|q| !q.text.is_empty()).take(3).collect())
                     .unwrap_or_default();
                 if q.is_empty() {
-                    self.write_plan(i, "");
+                    self.write_plan(i, "", "");
                 } else {
                     let p = &mut self.projects.list[i];
                     p.questions = q;
@@ -1162,6 +1285,8 @@ impl App {
                     None => Err("The plan didn't come back in a shape Rookery can read.".into()),
                 };
                 match r {
+                    // it went back to the chief
+                    Ok(()) if self.projects.list[i].state != State::Plan => {}
                     Ok(()) => {
                         self.papers(i);
                         let who = self.agents.iter().position(|a| a.id == j.agent);
@@ -1293,6 +1418,11 @@ impl App {
             }
             return;
         }
+        // a browser that was open for a try is still closing
+        if self.look_closing() {
+            return;
+        }
+        self.open_stage(i);
         let Some((n, test)) = self.projects.list[i].next_step() else { return };
         if self.round_too_often(i, n) {
             return;
@@ -1385,12 +1515,13 @@ impl App {
         let (skill, missing) = if x.without { ("", String::new()) } else { ("If it needs a skill you truly don't have, so that what you'd make would be poor, don't fake it: put the skill in \"missing\" with a draft of an agent who has it, and the person decides. Hard or unfamiliar work isn't a reason.\n", format!(", \"missing\": [{MISSING}]")) };
         let what = if x.full { "Your part now: the full run didn't work. Fix what's wrong with the whole.".to_string() } else { format!("Your part now is item {}, and only that: {}", x.n, x.text) };
         format!(
-            "{RULES}\n\nThe project: {}. The goal:\n{}\n{}\n{}\n\nIt's finished when all of these are proven:\n{}\n\n{what}\n{wrong}\nHow it will be tested, by someone else: {}\n{}{}\nWhat you make goes in {}. Try it yourself before you hand it over: the tester runs it for real, and your word doesn't count as proof. Don't break what's already proven. Don't change plan.md, needs-you.md, report.md or anything in proof/ or from-you/.\nIf you can't go on without the person (an account, a key, a choice that's theirs), don't make something up: put it in \"needs_person\" with exact steps, and do everything else first.\n{HONEST}\n{}\n{skill}\nWhen you're done, end with this JSON:\n{{\"done\": true, \"made\": \"what you made and where it is, in two or three sentences\", \"open\": \"the file in the folder, or the address, the person can open to try the whole thing, or empty\", \"start\": [\"what they'd have to do first to start it, if anything\"], \"writes\": [\"files that running it writes, such as a database\"], \"needs_person\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 5}}], \"learned\": [\"one thing the others here should know, if any\"]{missing}}}",
+            "{RULES}\n\nThe project: {}. The goal:\n{}\n{}\n{}\n\nIt's finished when all of these are proven:\n{}\n{}\n{what}\n{wrong}\nHow it will be tested, by someone else: {}\n{}{}\nWhat you make goes in {}. Try it yourself before you hand it over: the tester runs it for real, and your word doesn't count as proof. Don't break what's already proven. Don't change plan.md, needs-you.md, report.md or anything in proof/ or from-you/.\nIf you can't go on without the person (an account, a key, a choice that's theirs), don't make something up: put it in \"needs_person\" with exact steps, and do everything else first.\n{HONEST}\n{}\n{skill}\nWhen you're done, end with this JSON:\n{{\"done\": true, \"made\": \"what you made and where it is, in two or three sentences\", \"open\": \"the file in the folder, or the address, the person can open to try the whole thing, or empty\", \"start\": [\"what they'd have to do first to start it, if anything\"], \"writes\": [\"files that running it writes, such as a database\"], \"needs_person\": [{{\"title\": \"...\", \"why\": \"...\", \"steps\": [\"...\"], \"minutes\": 5}}], \"learned\": [\"one thing the others here should know, if any\"]{missing}}}",
             p.name,
             crate::guard::quote(&p.goal),
             format!("{}{}", p.known(), p.said_lately()),
             p.given_list(),
             list.join("\n"),
+            p.stage_part(),
             how_to_test(x),
             if before.is_empty() { String::new() } else { format!("\nWhat it builds on:\n{}\n", before.join("\n")) },
             learned_part(p),
@@ -1402,8 +1533,8 @@ impl App {
     /// What this agent has to work with, said before it finds out by failing.
     fn reach(&self, p: &Project, agent: u64) -> String {
         let web = if self.agent_by_id(agent).is_some_and(|a| a.web) { "You have a browser for web pages. When the real thing is behind a sign-in, call ask_person_to_sign_in and look at that: what a signed-out page shows may be made differently." } else { "You have no browser." };
-        let run = if p.commands { "You may run commands in this folder." } else { "You can read and change files here. A command runs only with the person's yes: try the one you need once, and if it's refused Rookery asks them. Carry on meanwhile, and say what you couldn't run." };
-        format!("{web} {run} {CANT}")
+        let run = if p.commands { "You may run commands in this folder." } else if p.commands_said == Some(false) { "The person said no to commands in this project. Don't run any, don't try one, and don't ask them for it. You can read and change files here. If it truly can't be done without a command, stop and say which one, with \"done\": false, or \"needs_person\" when you're testing." } else { "You can read and change files here. A command runs only with the person's yes: try the one you need once, and if it's refused Rookery asks them. Carry on meanwhile, and say what you couldn't run." };
+        format!("{web} {run} {CANT}{}", p.tried_part(agent))
     }
 
     fn test_prompt(&self, i: usize, x: &Item) -> String {
@@ -1514,7 +1645,7 @@ impl App {
     fn offer_commands(&mut self, i: usize, n: u32, agent: u64, refused: Option<(String, String, String)>) {
         let p = &self.projects.list[i];
         let Some((action, detail, grant)) = refused.filter(matters) else { return };
-        let settled = p.asks.iter().any(|a| matches!(&a.kind, AskKind::Allow { detail: d, .. } if a.answer.is_none() || a.answer.as_deref().is_some_and(|w| w.starts_with("Not allowed")) || *d == detail));
+        let settled = (p.commands_said == Some(false) && action == crate::project_try::RUNS) || p.asks.iter().any(|a| matches!(&a.kind, AskKind::Allow { detail: d, .. } if a.answer.is_none() || a.answer.as_deref().is_some_and(|w| w.starts_with("Not allowed")) || *d == detail));
         if p.commands || settled {
             return;
         }
@@ -1576,6 +1707,12 @@ impl App {
         if !ok {
             if let Some(x) = self.projects.list[i].item_mut(n) {
                 x.st = St::Todo;
+            }
+        }
+        if !ok && asks.is_empty() {
+            let says = self.projects.list[i].item(n).map(|x| x.made.clone()).unwrap_or_default();
+            if self.no_commands(i, n, j.agent, &j.refused, &says) {
+                return;
             }
         }
         if !ok && asks.is_empty() {
@@ -1662,6 +1799,10 @@ impl App {
                 }
                 Err(why) => self.test_void(i, n, why),
             }
+            return;
+        }
+        if result != "not_working" && asks.is_empty() && self.no_commands(i, n, j.agent, &j.refused, &problems.join(" ")) {
+            self.test_waits(i, n, "it needs a command, and the person said no to commands");
             return;
         }
         if result != "not_working" && (result == "needs_person" || !asks.is_empty()) {
@@ -1759,7 +1900,11 @@ impl App {
         x.st = if x.full { St::Todo } else { St::Built };
         let (voids, text) = (x.voids, x.text.clone());
         self.projects.list[i].log(format!("The test of \u{201c}{}\u{201d} didn't count: {why}. It's being tested again.", crate::truncate(&text, 90)));
-        if voids >= TRIES {
+        if voids >= 2 && self.projects.list[i].goes_without_commands(n) {
+            // the plan said this test needs commands
+            let agent = self.projects.list[i].item(n).map(|x| x.tester).unwrap_or(0);
+            self.held_without_commands(i, n, agent, format!("\u{201c}{}\u{201d} can't be tested: {why}", crate::truncate(&text, 90)));
+        } else if voids >= TRIES {
             self.ask_stuck(i, n, format!("It has been tested {voids} times and nothing was proven: {why}."));
         }
     }
@@ -1987,6 +2132,19 @@ impl App {
         for (agent, qid) in jobs {
             if self.job_alive(agent, qid) {
                 self.flow_jobs.insert(qid, JobOut::default());
+            }
+        }
+        for i in 0..self.projects.list.len() {
+            let lost = self.projects.list[i].try_job.clone().filter(|j| !self.job_alive(j.agent, j.qid));
+            if let Some(j) = &lost {
+                self.projects.list[i].try_job = None;
+                let used = self.job_used(j.qid);
+                self.projects.list[i].add_used(j.agent, used.0, used.1);
+            }
+            let on = self.projects.list[i].try_job.as_ref().map(|j| j.agent);
+            // whatever else was being tried is tried again
+            for t in self.projects.list[i].trials.iter_mut().filter(|t| t.found == crate::project_try::Found::Trying && !(t.need == crate::project_try::Need::Engine && Some(t.agent) == on)) {
+                t.found = crate::project_try::Found::Waiting;
             }
         }
         // jobs that never made it into a queue start over instead of

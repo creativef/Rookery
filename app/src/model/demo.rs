@@ -612,6 +612,7 @@ impl App {
             pages: Vec::new(),
             teaching: None,
             recorder: None,
+            tool_tries: Default::default(),
             page_jobs: Vec::new(),
             button_jobs: Vec::new(),
             button_said: Default::default(),

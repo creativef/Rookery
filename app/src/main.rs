@@ -69,6 +69,12 @@ mod limits;
 mod doctor;
 mod project_files;
 mod project_run;
+mod project_stages;
+#[cfg(test)]
+mod project_stage_tests;
+mod project_try;
+#[cfg(test)]
+mod project_try_tests;
 mod projects;
 mod projects_board;
 mod projects_demo;

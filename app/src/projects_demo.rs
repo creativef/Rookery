@@ -2,6 +2,8 @@
 //! `--try` and the tests of the screens. Nothing here runs.
 
 use crate::model::{App, Tab_};
+use crate::project_stages::Stage;
+use crate::project_try::{Found, Need, Trial, Want};
 use crate::projects::*;
 use crate::projects_ui::{Page, PlanTab, Sheet, Tab, View};
 use crate::providers::Provider;
@@ -76,8 +78,17 @@ fn shop(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.team = vec![m(1, "Builds the shop, basket and payments", true), m(2, "Designs the page and the mug pictures", true), m(3, "Writes the product texts and emails", true), m(4, "Tests everything, and builds nothing", false)];
     for (k, l) in LINES.iter().enumerate() {
         let n = k as u32 + 1;
-        p.items.push(Item { n, text: l.0.into(), test: l.1.into(), judge: k == 10, builder: ids[l.2], tester: ids[4], early: k == 1, full: k == 11, after: if n == 7 || n == 10 { vec![6] } else { Vec::new() }, ..Default::default() });
+        p.items.push(Item { n, text: l.0.into(), test: l.1.into(), judge: k == 10, builder: ids[l.2], tester: ids[4], early: k == 1, full: k == 11, stage: [1, 1, 1, 2, 2, 3, 3, 3, 3, 3, 4, 4][k], after: if n == 7 || n == 10 { vec![6] } else { Vec::new() }, ..Default::default() });
     }
+    p.stages = ["The 8 mugs can be seen, and a sold-out one can't be bought", "The basket and the delivery cost are right", "A mug can be paid for, and the order arrives", "The whole shop works, and feels like yours"].map(|n| Stage { name: n.into(), without: false }).to_vec();
+    p.stage = 1;
+    p.wants = vec![
+        Want { agent: ids[1], test: false, items: vec![1, 3, 6], programs: vec!["node".into()], browser: false, pages: Vec::new(), commands: vec!["npm install".into(), "node server.js".into()] },
+        Want { agent: ids[4], test: true, items: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12], programs: Vec::new(), browser: true, pages: vec![("https://dashboard.stripe.com/test/payments".into(), true)], commands: vec!["node proof/check.js".into()] },
+    ];
+    p.commands_said = Some(true);
+    p.commands = true;
+    p.trials = trials(ids);
     let give = |name: &str, kind: InputKind, about: &str, used: &str| Input { name: name.into(), kind, from: format!("~/Desktop/{name}"), copy: format!("from-you/{name}"), about: about.into(), used_for: used.into(), may_change: false, before: String::new() };
     p.inputs = vec![give("mug-photos", InputKind::Folder, "24 pictures", "Pictures for the 8 mugs"), give("prices.xlsx", InputKind::File, "Spreadsheet, 18 KB", "Prices and stock"), give("brand-guide.pdf", InputKind::File, "PDF, 2.1 MB", "Colours and tone of voice")];
     p.yours = vec![Yours { title: "Open an account with a payment company".into(), why: "Only you can sign for it.".into(), steps: steps(), minutes: 6, items: vec![6, 7, 10] }];
@@ -86,6 +97,22 @@ fn shop(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.heard = p.talk.len();
     app.projects.demo = true;
     p
+}
+
+/// What was tried for the mug shop, all of it there.
+fn trials(ids: &[u64]) -> Vec<Trial> {
+    let every: Vec<u32> = (1..=12).collect();
+    let t = |id: u64, agent: u64, need: Need, items: &[u32], why: &str| Trial { id, agent, need, items: items.to_vec(), found: Found::Worked, why: why.into(), at: 1, usd: 0.0, tokens: 0, pressed: false };
+    vec![
+        t(801, 0, Need::Folder, &every, "Rookery wrote a small file there, read it back and took it away again."),
+        t(802, ids[1], Need::Engine, &[1, 3, 4, 5, 6, 7, 9, 10], "Juno wrote this plan on the same engine and model."),
+        t(803, ids[2], Need::Engine, &[2, 11], "Juno wrote this plan on the same engine and model."),
+        t(804, ids[3], Need::Engine, &[8], "Juno wrote this plan on the same engine and model."),
+        t(805, ids[4], Need::Engine, &every, "Juno wrote this plan on the same engine and model."),
+        t(806, ids[1], Need::Program("node".into()), &[1, 3, 6], "It started and said \u{201c}v24.1.0\u{201d}."),
+        t(807, ids[4], Need::Browser, &every, "A window of its own opened."),
+        t(808, ids[4], Need::Page { url: "https://dashboard.stripe.com/test/payments".into(), signed_in: true }, &[6, 7, 10], "dashboard.stripe.com opened with no sign-in button or password box in sight. The page is called \u{201c}Payments\u{201d}."),
+    ]
 }
 
 fn steps() -> Vec<String> {
@@ -112,6 +139,7 @@ fn under_way(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.state = State::Running;
     p.started = now - 4200;
     p.looked = true;
+    p.stage = 3;
     p.try_it = "http://localhost:3000".into();
     prove(&mut p, &[1, 2, 3, 4, 5, 9], 3900);
     let x = p.item_mut(3).unwrap();
@@ -141,6 +169,7 @@ fn done(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.items.iter_mut().for_each(|i| i.problems.clear());
     prove(&mut p, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 3900);
     p.state = State::Finished;
+    p.stage = 4;
     p.try_it = "http://localhost:3000".into();
     p.ended = now - 240;
     p.used[1].usd = 6.90;
@@ -162,6 +191,7 @@ fn neighbours(app: &mut App, ids: &[u64]) {
     a.goal = "Five letters for the winter, written, checked and ready to send.".into();
     a.state = State::Finished;
     a.items.truncate(8);
+    a.tidy_stages();
     prove(&mut a, &[1, 2, 3, 4, 5, 6, 7, 8], 900_000);
     a.team.retain(|m| m.agent != ids[1]);
     a.max_usd = 10.0;
@@ -172,6 +202,7 @@ fn neighbours(app: &mut App, ids: &[u64]) {
     b.goal = "All receipts of the year sorted, added up and checked.".into();
     b.chief = ids[0];
     b.items.truncate(9);
+    b.tidy_stages();
     b.state = State::Running;
     prove(&mut b, &[1, 2], 9000);
     b.team = vec![Member { agent: ids[5], job: "Reads and sorts the receipts".into(), builds: true, tests: false, mine: false }, Member { agent: ids[6], job: "Checks every sum".into(), builds: false, tests: true, mine: false }];
@@ -208,6 +239,18 @@ pub const VIEWS: &[&str] = &[
     "project-plan-aside",
     "project-hires",
     "project-aside",
+    "project-plan-tools",
+    "project-plan-tools-ok",
+    "project-plan-tools-no",
+    "project-plan-signin",
+    "project-plan-trying",
+    "project-plan-choose",
+    "project-ahead",
+    "project-stage-empty",
+    "project-no-commands",
+    "project-dash-list-no",
+    "project-dash-folder-no",
+    "project-splitting",
     "project-plan-files",
     "project-plan-you",
     "project-plan-limits",
@@ -341,6 +384,65 @@ pub fn view(app: &mut App, v: &str) {
                 page.sheet = Sheet::Aside(h.id);
             }
         }
+        "project-plan-tools" | "project-plan-tools-ok" | "project-plan-tools-no" | "project-plan-signin" | "project-plan-trying" | "project-plan-choose" => {
+            page.plan = if v == "project-plan-choose" { PlanTab::Done } else { PlanTab::Tools };
+            let mut set = |k: usize, found: Found, why: &str| {
+                p.trials[k].found = found;
+                p.trials[k].why = why.into();
+            };
+            match v {
+                "project-plan-tools-ok" => p.trials[1].usd = 0.03,
+                "project-plan-trying" => {
+                    for k in [2, 5, 6, 7] {
+                        set(k, Found::Trying, "");
+                    }
+                }
+                _ => {
+                    set(5, Found::Failed, "There's no node on this Mac where agents can find it. Install it, then try again.");
+                    set(7, Found::Person, "The page shows \u{201c}Sign in\u{201d}. So nobody is signed in there yet.");
+                    set(3, Found::Untried, "Quill is paused. Resume it in its room, then try again.");
+                    p.trials[1].usd = 0.03;
+                }
+            }
+            if v == "project-plan-signin" {
+                p.trials.rotate_left(7);
+                app.tool_tries.look = Some(crate::project_try::Look::shown(p.id, ids[4], p.trials[0].id));
+            }
+            if v == "project-plan-tools" || v == "project-plan-choose" {
+                p.commands = false;
+                p.commands_said = None;
+            }
+            if v == "project-plan-tools-no" {
+                p.commands = false;
+                p.commands_said = Some(false);
+                app.agents.iter_mut().filter(|a| a.id == ids[1]).for_each(|a| a.provider = Provider::Codex);
+            }
+        }
+        "project-ahead" => page.sheet = Sheet::Ahead,
+        "project-stage-empty" => {
+            p.stage = 1;
+            p.work_job = None;
+            for i in &mut p.items {
+                i.st = if i.stage == 1 { St::LeftOut } else { St::Todo };
+                i.proof = None;
+            }
+            p.asks = vec![ask(AskKind::Stage(1), "Start stage 2 with nothing proven?", "Every line of stage 1 was left out, so nothing shows that this works yet: The 8 mugs can be seen, and a sold-out one can't be bought. Stage 2 would be built on it: The basket and the delivery cost are right.", vec![])];
+        }
+        "project-no-commands" | "project-dash-list-no" | "project-dash-folder-no" => {
+            p.commands = false;
+            p.commands_said = Some(false);
+            p.item_mut(6).unwrap().problems = vec!["It needs a command, and the person said no to commands.".into()];
+            p.asks = vec![ask(AskKind::NoCommands, "This can't go on without commands", "You said no to commands in this project, and there was no way round it here:\n\u{201c}A test card payment goes through\u{201d} needs: node server.js\n\u{201c}A refused card shows a clear message\u{201d} needs: node proof/check.js", vec![6, 7])];
+            page.tab = match v {
+                "project-dash-list-no" => Tab::List,
+                "project-dash-folder-no" => Tab::Folder,
+                _ => Tab::Overview,
+            };
+        }
+        "project-splitting" => {
+            p.state = State::Planning;
+            p.resent = 1;
+        }
         "project-plan-files" => page.plan = PlanTab::Files,
         "project-plan-you" => page.plan = PlanTab::Yours,
         "project-plan-limits" => page.plan = PlanTab::Limits,
@@ -363,7 +465,7 @@ pub fn view(app: &mut App, v: &str) {
         }
         "project-change" => {
             p.asks.clear();
-            p.change = Some(Change { id: 9, why: "You asked for gift wrapping. It touches the basket and the price, so those have to be tested again.".into(), add: vec![Item { n: 13, text: "Gift wrapping can be added for 3 euros".into(), test: "Buy one mug with wrapping and one without.".into(), builder: ids[1], tester: ids[4], ..Default::default() }], edit: vec![(4, "The basket and its wrapping are still there after closing the page".into(), "Fill a basket with a wrapped mug, close, open again.".into())], remove: vec![10], team: Vec::new(), limit: None, hires: Vec::new() });
+            p.change = Some(Change { id: 9, why: "You asked for gift wrapping. It touches the basket and the price, so those have to be tested again.".into(), add: vec![Item { n: 13, text: "Gift wrapping can be added for 3 euros".into(), test: "Buy one mug with wrapping and one without.".into(), builder: ids[1], tester: ids[4], ..Default::default() }], edit: vec![(4, "The basket and its wrapping are still there after closing the page".into(), "Fill a basket with a wrapped mug, close, open again.".into())], remove: vec![10], team: Vec::new(), limit: None, hires: Vec::new(), stages: Vec::new() });
         }
         "project-money" => {
             p.asks.clear();

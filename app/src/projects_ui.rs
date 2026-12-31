@@ -39,6 +39,7 @@ pub enum PlanTab {
     Done,
     Team,
     Files,
+    Tools,
     Yours,
     Limits,
 }
@@ -56,6 +57,8 @@ pub enum Sheet {
     Limit,
     Replan,
     Wrap,
+    /// Start the next stage before this one is proven.
+    Ahead,
     Forget,
     SaveTeam,
     /// Change a drafted agent before it's made.
@@ -255,6 +258,7 @@ pub(crate) fn doing(p: &Project, agent: u64) -> String {
             JobKind::Plan => "Writing the plan".into(),
             JobKind::Talk => "Answering you".into(),
             JobKind::Report => "Writing the report".into(),
+            JobKind::Try => "Showing that it answers".into(),
             JobKind::Build(n) if p.item(n).is_some_and(|i| i.tries > 0) => format!("Fixing: {}", short(n)),
             JobKind::Build(n) => format!("Building: {}", short(n)),
             JobKind::Test(n) => format!("Testing: {}", short(n)),
@@ -1231,6 +1235,8 @@ fn waiting_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
         back(ui, st);
         who_head(ui, app, p.chief, &p.name, &if p.trouble.is_some() {
             "Nothing you gave is lost.".to_string()
+        } else if p.state == State::Planning && p.resent > 0 {
+            format!("{chief} is splitting the plan into smaller parts, so the riskiest one is proven first.")
         } else if p.state == State::Planning { format!("{chief} is writing the plan. Nothing starts until you approve it.") } else { format!("{chief} is reading the goal, and asks if something is unclear.") });
         trouble_card(ui, app, p);
         if p.trouble.is_none() {
@@ -1313,13 +1319,15 @@ fn plan_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
     let chief = app.name_of(p.chief);
     let n = p.items.len();
     let gaps = p.gaps();
-    let stop = gaps.iter().any(|g| g.0) || !p.hires.is_empty();
+    let gap = gaps.iter().any(|g| g.0) || !p.hires.is_empty();
+    let unmet = p.unmet().count();
+    let stop = gap || p.trying() || p.commands_open();
     let key = format!("plan{}", st.plan as u8);
     scrolled(ui, &key, |ui| {
         back(ui, st);
         who_head(ui, app, p.chief, &format!("Plan for {}", p.name), "Nothing starts until you approve it.");
         trouble_card(ui, app, p);
-        tabs(ui, &mut st.plan, &[(PlanTab::Done, format!("Done means {n}")), (PlanTab::Team, format!("Team {}", p.team.len() + 1)), (PlanTab::Files, format!("Files {}", p.inputs.len())), (PlanTab::Yours, format!("Your part {}", p.yours.len() + 1)), (PlanTab::Limits, "Limits".into())]);
+        tabs(ui, &mut st.plan, &[(PlanTab::Done, format!("Done means {n}")), (PlanTab::Team, format!("Team {}", p.team.len() + 1)), (PlanTab::Files, format!("Files {}", p.inputs.len())), (PlanTab::Tools, match unmet + p.commands_open() as usize { 0 => "Tools".into(), k => format!("Tools {k}") }), (PlanTab::Yours, format!("Your part {}", p.yours.len() + 1)), (PlanTab::Limits, "Limits".into())]);
         match st.plan {
             PlanTab::Done => plan_done(ui, app, st, p),
             PlanTab::Team => plan_team(ui, app, st, p, &gaps),
@@ -1328,15 +1336,26 @@ fn plan_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
                 ui.add_space(8.0);
                 files_box(ui, app, st, Some(p));
             }
+            PlanTab::Tools => plan_tools(ui, app, p),
             PlanTab::Yours => plan_yours(ui, app, p),
             PlanTab::Limits => plan_limits(ui, app, p),
         }
     });
     foot(ui, &key, |ui| {
         hairline(ui);
-        let words = if !p.hires.is_empty() { if p.hires.len() == 1 { format!("{chief} wants a new agent. Decide under Team.") } else { format!("{chief} wants {} new agents. Decide under Team.", p.hires.len()) } } else if stop { "The team has a gap.".to_string() } else { format!("{n} things to prove, {}, up to {}", plural(p.team.len() + 1, "agent", "agents"), usd(p.max_usd)) };
-        let col = if stop { EMBER() } else { FOG() };
-        let beside = ui.available_width() - strong_width(ui, "Approve and start", 15.5) - strong_width(ui, "Ask for changes", 15.5) > ts(130.0) + 110.0;
+        let words = if !p.hires.is_empty() { if p.hires.len() == 1 { format!("{chief} wants a new agent. Decide under Team.") } else { format!("{chief} wants {} new agents. Decide under Team.", p.hires.len()) } } else if gap {
+            "The team has a gap.".to_string()
+        } else if p.commands_open() {
+            "Choose about commands first.".into()
+        } else if p.trying() {
+            "Rookery is trying what they need.".into()
+        } else if unmet > 0 {
+            format!("{} they need {} there yet.{}", plural(unmet, "thing", "things"), if unmet == 1 { "isn't" } else { "aren't" }, if st.plan == PlanTab::Tools { "" } else { " See Tools." })
+        } else { format!("{n} things to prove, {}, up to {}", plural(p.team.len() + 1, "agent", "agents"), usd(p.max_usd)) };
+        let col = if stop || unmet > 0 { EMBER() } else { FOG() };
+        // one press leads to the choice that's still open
+        let word = if !gap && p.commands_open() && st.plan != PlanTab::Tools { "Choose about commands" } else if unmet > 0 && !stop { "Approve anyway" } else { "Approve and start" };
+        let beside = ui.available_width() - strong_width(ui, word, 15.5) - strong_width(ui, "Ask for changes", 15.5) > ts(130.0) + 110.0;
         if !beside {
             say(ui, rich(&words, 15.0, col));
         }
@@ -1344,7 +1363,7 @@ fn plan_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                start = go(ui, "Approve and start", !stop);
+                start = go(ui, word, !stop || word == "Choose about commands");
                 if button(ui, "Ask for changes", false).clicked() {
                     st.text.clear();
                     st.sheet = Sheet::Replan;
@@ -1358,8 +1377,10 @@ fn plan_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
                 }
             });
         });
-        if start {
-            match app.approve_project(p.id) {
+        if start && word == "Choose about commands" {
+            st.plan = PlanTab::Tools;
+        } else if start {
+            match if unmet > 0 { app.approve_anyway(p.id) } else { app.approve_project(p.id) } {
                 Ok(()) => st.tab = Tab::Overview,
                 Err(e) => app.note_for_you(e),
             }
@@ -1368,10 +1389,19 @@ fn plan_page(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
 }
 
 fn plan_done(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
+    let chief = app.name_of(p.chief);
     body(ui, &format!("It's finished when all {} of these are proven. Change any line, or add your own.", p.items.len()));
+    if p.staged() {
+        soft(ui, "Stage 1 proves the hardest part first. Nothing in a later stage starts until the one before it is proven.");
+    }
     ui.add_space(8.0);
     let mut remove = None;
+    let mut stage = 0;
     for i in &p.items {
+        if p.staged() && i.stage != stage {
+            stage = i.stage;
+            h2(ui, &format!("Stage {stage}: {}", p.stage_name(stage)));
+        }
         row3(
             ui,
             32.0,
@@ -1403,6 +1433,20 @@ fn plan_done(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
                 };
                 egui::Frame::none().inner_margin(egui::Margin { left: 8.0, right: 0.0, top: 2.0, bottom: 0.0 }).show(ui, |ui| {
                     soft(ui, &who);
+                    if p.goes_without_commands(i.n) {
+                        say(ui, rich(&format!("{}.", sentence_case(NEEDS_COMMANDS)), 14.5, EMBER()));
+                    }
+                    if let Some(t) = p.unmet_for(i.n).filter(|t| t.agent != 0) {
+                        say(ui, rich(&format!("{} needs {}: {}. See Tools.", app.name_of(t.agent), t.need.words(), t.found.words().to_lowercase()), 14.5, EMBER()));
+                    }
+                    if crate::project_stages::holds_many(&i.text) {
+                        say(ui, rich("This holds many things at once, so one of them can keep the whole line from being proven.", 14.5, EMBER()));
+                        ui.add_space(4.0);
+                        if little(ui, &format!("Ask {chief} to split it"), &format!("Ask {chief} to split line {}", i.n)).clicked() {
+                            st.text = format!("Split this line into lines that are each proven on their own: {}", i.text);
+                            st.sheet = Sheet::Replan;
+                        }
+                    }
                     if i.full || i.early {
                         say(ui, strong(if i.full { "Always last" } else { "The first version you can try" }, 14.5, CREAM()));
                     }
@@ -1422,6 +1466,7 @@ fn plan_done(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
         for y in &mut q.yours {
             y.items.retain(|x| *x != n);
         }
+        q.tidy_stages();
     }
     if p.items.len() < ITEMS_MAX {
         let bw = strong_width(ui, "Add", 15.5) + 36.0;
@@ -1433,7 +1478,7 @@ fn plan_done(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
                 if let Some(q) = app.projects.get_mut(p.id) {
                     let n = q.items.iter().map(|i| i.n).max().unwrap_or(0) + 1;
                     let at = q.items.iter().position(|i| i.full).unwrap_or(q.items.len());
-                    q.items.insert(at, Item { n, text: std::mem::take(&mut st.adding).trim().to_string(), ..Default::default() });
+                    q.items.insert(at, Item { n, text: std::mem::take(&mut st.adding).trim().to_string(), stage: q.stages.len() as u32, ..Default::default() });
                     q.settle_team();
                 }
                 if enter {
@@ -1567,6 +1612,209 @@ fn team_row(ui: &mut Ui, app: &App, agent: u64, line: &str, right: impl FnOnce(&
     hairline(ui);
 }
 
+/// How a line that can't have its command is marked.
+pub(crate) const NEEDS_COMMANDS: &str = "needs a command, and you said no to those";
+
+fn sentence_case(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// A few lines by their words, many by their number.
+fn lines_named(p: &Project, ns: &[u32]) -> String {
+    let words = |n: &u32| p.item(*n).map(|i| format!("\u{201c}{}\u{201d}", crate::truncate(i.text.trim_end_matches('.'), 60))).unwrap_or_default();
+    match ns {
+        [] => "no line yet".into(),
+        _ if ns.len() >= p.counted() && ns.len() > 1 => "every line".into(),
+        [a] => words(a),
+        [a, b] => format!("{} and {}", words(a), words(b)),
+        _ => format!("{} lines, such as {}", ns.len(), words(&ns[0])),
+    }
+}
+
+/// The one choice about commands: who needs them, what yes means, and no
+/// answer picked beforehand. On the plan, and later under Folder.
+pub(crate) fn commands_choice(ui: &mut Ui, app: &mut App, p: &Project) {
+    let cur = if p.commands { Some(true) } else { p.commands_said };
+    if let Some(Some(yes)) = choose(ui, "Commands in this project's folder", cur, &[(Some(true), "Yes, allow commands"), (Some(false), "No commands")]) {
+        if cur != Some(yes) {
+            app.choose_commands(p.id, yes);
+        }
+    }
+    ui.add_space(6.0);
+    let who = p.commands_for();
+    if who.is_empty() {
+        body(ui, "Going by the plan, nobody needs to run commands.");
+    }
+    for (a, ns, cmds) in &who {
+        body(ui, &format!("{} needs them for {}:", app.name_of(*a), lines_named(p, ns)));
+        egui::Frame::none().fill(BG_DEEP()).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 8.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for c in cmds.iter().take(6) {
+                ui.add(egui::Label::new(RichText::new(c).font(mono(14.0)).color(CREAM())).wrap());
+            }
+        });
+        ui.add_space(4.0);
+    }
+    ui.add_space(4.0);
+    let small = |ui: &mut Ui, s: &str| say(ui, rich(s, 14.5, legible(FOG())));
+    small(ui, "Yes means everyone on this team can start programs in this folder without asking each time, such as running what they made, testing it, or fetching building blocks from the internet. They're told to stay in this folder, but a command runs as you on this Mac and could reach further.");
+    ui.add_space(4.0);
+    small(ui, "It isn't a yes to paying, sending, publishing or handing over passwords. They're told to leave those to you, and risky steps in add-ons still ask.");
+    ui.add_space(4.0);
+    small(ui, "No means they only read and change files here. Lines that need a command are marked, and nobody asks you to allow one. You can change your choice later, under Folder.");
+    let codex: Vec<String> = p.team.iter().filter(|m| app.agent_by_id(m.agent).is_some_and(|a| a.provider == crate::providers::Provider::Codex)).map(|m| app.name_of(m.agent)).collect();
+    if !codex.is_empty() {
+        ui.add_space(4.0);
+        small(ui, &format!("{} on Codex, which can run commands even after a No, though only inside this folder and with no internet. After a No they're told not to.", if codex.len() == 1 { format!("{} runs", codex[0]) } else { format!("{} run", crate::mail::names_list(&codex)) }));
+    }
+}
+
+/// What the agents need, what Rookery saw when it tried, and what to do.
+fn plan_tools(ui: &mut Ui, app: &mut App, p: &Project) {
+    use crate::project_try::{Found, Need};
+    // what's still to be decided comes first
+    if p.commands_open() {
+        needs_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            commands_part(ui, app, p);
+        });
+    }
+    h2(ui, "What they need");
+    soft(ui, "Rookery tries each of these itself, so nobody finds out halfway. No agent's word counts here.");
+    ui.add_space(6.0);
+    if p.trials.is_empty() {
+        body(ui, "Nothing has been tried yet.");
+    }
+    let mut agents: Vec<u64> = Vec::new();
+    for t in &p.trials {
+        if !agents.contains(&t.agent) {
+            agents.push(t.agent);
+        }
+    }
+    // whoever is missing something first
+    agents.sort_by_key(|a| !p.unmet().any(|t| t.agent == *a));
+    for a in agents {
+        ui.add_space(6.0);
+        let name = if a == 0 { "Everyone".to_string() } else { app.name_of(a) };
+        ui.horizontal(|ui| {
+            if a != 0 {
+                face_of(ui, app, a, ts(30.0));
+            }
+            ui.label(strong(&name, 16.0, CREAM()));
+        });
+        ui.add_space(2.0);
+        for t in p.trials.iter().filter(|t| t.agent == a) {
+            let (glyph, col) = match t.found {
+                Found::Worked => (Shown::Proven, legible(LAUREL())),
+                Found::Failed => (Shown::NotWorking, legible(CORAL())),
+                Found::Person => (Shown::NeedsYou, legible(EMBER())),
+                Found::Untried => (Shown::LeftOut, legible(FOG())),
+                Found::Waiting | Found::Trying => (Shown::Testing, legible(BLUE())),
+            };
+            row3(
+                ui,
+                0.0,
+                |ui| mark(ui, glyph),
+                |ui| {
+                    say(ui, strong(&if matches!(t.need, Need::Page { .. }) { t.need.words() } else { sentence_case(&t.need.words()) }, 15.5, CREAM()));
+                    say(ui, rich(t.found.words(), 14.5, col));
+                    if !t.found.open() && !t.why.is_empty() {
+                        soft(ui, &t.why);
+                    }
+                    if matches!(t.found, Found::Failed | Found::Person | Found::Untried) {
+                        soft(ui, &format!("It's for {}.", lines_named(p, &t.items)));
+                        ui.add_space(4.0);
+                        try_buttons(ui, app, p, t, &name);
+                    }
+                },
+                |_| {},
+            );
+            ui.add_space(8.0);
+        }
+    }
+    let unmet = p.unmet().count();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+        if p.trying() && little(ui, "Skip what's left", "Skip what's still being tried").clicked() {
+            app.skip_tries(p.id);
+        }
+        if unmet > 1 && !p.trying() && little(ui, "Try them all again", "Try everything that isn't there again").clicked() {
+            app.try_again(p.id, None);
+        }
+    });
+    ui.add_space(4.0);
+    let cost = p.tries_cost();
+    let asked = p.trials.iter().any(|t| t.need == Need::Engine && (t.usd > 0.0 || t.tokens > 0));
+    soft(ui, &if asked { format!("These tries have cost {}, and that counts towards your limit.", guess_words(cost).trim_start_matches("about ")) } else { "These tries have cost nothing so far. An engine that hasn't answered yet is asked for one word.".into() });
+    if unmet > 0 {
+        ui.add_space(4.0);
+        soft(ui, &format!("You can put these right and try again, ask {} for a plan that doesn't need them, or approve anyway.", app.name_of(p.chief)));
+    }
+    if !p.commands_open() {
+        ui.add_space(14.0);
+        commands_part(ui, app, p);
+    }
+}
+
+fn commands_part(ui: &mut Ui, app: &mut App, p: &Project) {
+    say(ui, strong("May they run commands in this project's folder?", 18.0, CREAM()));
+    ui.add_space(4.0);
+    commands_choice(ui, app, p);
+}
+
+/// The way on from something that isn't there.
+fn try_buttons(ui: &mut Ui, app: &mut App, p: &Project, t: &crate::project_try::Trial, name: &str) {
+    use crate::project_try::{Found, Need};
+    let page = match &t.need {
+        Need::Page { url, .. } => crate::engines::browser::host_of(url),
+        _ => None,
+    };
+    if let (Some(host), Some(again)) = (&page, app.signing_in(t.id).map(|l| l.again)) {
+        body(ui, &format!("Sign in to {host} in the window that opened. It's {name}'s own browser, and Rookery doesn't see what you type."));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+            if again {
+                ui.label(rich("Looking at the page again\u{2026}", 15.0, FOG()));
+            } else if button(ui, "I've signed in", true).clicked() {
+                app.signed_in_now(t.id);
+            }
+            if little(ui, "Show the window", &format!("Show {name}'s browser window")).clicked() && !crate::demo_only() && !cfg!(test) {
+                app.show_browser_window(t.agent);
+            }
+            if little(ui, "Not now", &format!("Close {name}'s browser window")).clicked() {
+                app.leave_sign_in();
+            }
+        });
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+        let web = t.agent == 0 || app.agent_by_id(t.agent).is_some_and(|a| a.web);
+        match (&t.need, &page) {
+            (Need::Browser, _) if !web => {
+                if little(ui, &format!("Give {name} a browser"), &format!("Give {name} a browser")).clicked() {
+                    app.give_browser(p.id, t.agent);
+                }
+            }
+            (Need::Page { .. }, _) if !web => {}
+            (_, Some(host)) if t.found == Found::Person => {
+                if little(ui, &format!("Open {host}"), &format!("Open {host} in {name}'s browser to sign in")).clicked() {
+                    if let Err(e) = app.open_to_sign_in(p.id, t.id) {
+                        app.note_for_you(e);
+                    }
+                }
+            }
+            _ => {
+                if little(ui, "Try again", &format!("Try again: {name}, {}", t.need.words())).clicked() {
+                    app.try_again(p.id, Some(t.id));
+                }
+            }
+        }
+    });
+}
+
 fn plan_yours(ui: &mut Ui, app: &App, p: &Project) {
     let chief = app.name_of(p.chief);
     body(ui, &if p.yours.is_empty() { format!("{chief} doesn't expect to need anything only you can do, but this always comes to you.") } else { format!("These are the things only you can do. {chief} asks when the work starts, with the exact steps, and the rest goes on meanwhile.") });
@@ -1626,8 +1874,6 @@ fn plan_limits(ui: &mut Ui, app: &mut App, p: &Project) {
     soft(ui, "One agent works in the folder at a time, so nobody tests something half finished. Closing the lid still stops them; they carry on afterwards.");
     head(ui, "Folder");
     path_line(ui, &crate::project_files::show(&p.folder));
-    head(ui, "Running commands");
-    soft(ui, "The first time someone needs to run a command, you're asked. You can allow it once, or for everything in this project's folder.");
     if let Some(q) = app.projects.get_mut(p.id) {
         q.max_usd = max;
         q.check = check;

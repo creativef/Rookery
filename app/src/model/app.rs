@@ -283,6 +283,8 @@ pub struct App {
     pub teaching: Option<crate::showme::Teaching>,
     /// Rookery's own connection to that agent's browser while it records.
     pub recorder: Option<crate::showme::Recorder>,
+    /// What's being tried for projects that wait for a yes.
+    pub tool_tries: crate::project_try::Tries,
     /// Pages' add-on reads, answering in the background.
     pub page_jobs: Vec<crate::pages::PageJob>,
     /// Page buttons waiting on an add-on: (page, block, add-on, tool, answer).

@@ -354,6 +354,90 @@ pub fn remove_all_secrets() {
     let _ = std::fs::remove_dir_all(secrets_dir());
 }
 
+// ------------------------------------------------------------------ Rookery's own hand
+
+/// Rookery's own connection to an agent's browser server, with no engine in
+/// between: for recording a task, and for trying a page before a project.
+pub struct Direct {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    lines: std::sync::mpsc::Receiver<String>,
+    n: u64,
+}
+
+impl Direct {
+    pub fn open(command: &Path, args: &[String]) -> Result<Direct, String> {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(command).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("The agent's browser didn't start: {e}"))?;
+        let input = child.stdin.take();
+        let (tx, lines) = std::sync::mpsc::channel::<String>();
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let mut d = Direct { child, input, lines, n: 0 };
+        d.call("initialize", serde_json::json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "rookery", "version": env!("CARGO_PKG_VERSION")}}), std::time::Duration::from_secs(90))?;
+        d.send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(d)
+    }
+
+    fn send(&mut self, msg: &Value) -> Result<(), String> {
+        let input = self.input.as_mut().ok_or("The browser closed.")?;
+        writeln!(input, "{msg}").map_err(|_| "The browser closed.".to_string())
+    }
+
+    fn call(&mut self, method: &str, params: Value, wait: std::time::Duration) -> Result<Value, String> {
+        self.n += 1;
+        let n = self.n;
+        self.send(&serde_json::json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params}))?;
+        let until = std::time::Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    if v.get("id").and_then(Value::as_u64) == Some(n) {
+                        return Ok(v);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err("The browser didn't answer in time.".into()),
+                Err(_) => return Err("The browser closed.".into()),
+            }
+        }
+    }
+
+    pub fn tool(&mut self, name: &str, args: Value) -> Result<Value, String> {
+        self.call("tools/call", serde_json::json!({"name": name, "arguments": args}), std::time::Duration::from_secs(60))
+    }
+
+    pub fn gone(&mut self) -> bool {
+        child_gone(&mut self.child)
+    }
+
+    /// Let it close by itself, then make sure.
+    pub fn close(mut self) {
+        self.input = None;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < until && !self.gone() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Direct {
+    fn drop(&mut self) {
+        self.input = None;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 // ------------------------------------------------------------------ the proxy
 
 /// `rookery --browser-proxy -- <command> <args…>`: start the browser server
@@ -391,7 +475,7 @@ fn without_images(line: &str, shots: &std::sync::Mutex<std::collections::HashSet
 }
 
 /// The text of a tool answer (its page snapshot, title and address).
-fn text_of(line: &str) -> String {
+pub fn text_of(line: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(line) else { return String::new() };
     v.pointer("/result/content").and_then(Value::as_array).map(|c| c.iter().filter_map(|x| x.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")).unwrap_or_default()
 }
