@@ -493,7 +493,7 @@ impl Project {
 
     pub fn write_report(&self, name_of: &dyn Fn(u64) -> String) {
         let Some(r) = &self.report else { return };
-        let mut t = format!("# {}: report\n\n{} of {} proven, {}.\n\n## What you have now\n\n{}\n\n## Left for you\n\n", self.name, self.proven(), self.counted(), day_time(r.at), r.have);
+        let mut t = format!("# {}: report\n\n{}. {}.\n\n## What you have now\n\n{}\n\n## Left for you\n\n", self.name, self.score(), day_time(r.at), r.have);
         if r.left.is_empty() {
             t.push_str("Nothing.\n");
         }

@@ -35,6 +35,9 @@ pub const TRIES: u8 = 3;
 pub const ROUNDS: u8 = 10;
 /// How often a line may lose its tick before it comes to the person.
 pub const LOST: u8 = 5;
+/// How long a line and its test may be. A cut line is a different line.
+pub const LINE_MAX: usize = 700;
+pub const TEST_MAX: usize = 1600;
 /// How an error starts when a run was going in circles.
 pub const CIRCLES: &str = "It was going in circles. ";
 
@@ -265,6 +268,10 @@ pub struct Item {
     /// Times it lost its tick since the person last had a say.
     #[serde(default)]
     pub lost: u8,
+    /// What the last failed test saw, with the tester's own words from the
+    /// output and the notes it left in proof/: the builder works from it.
+    #[serde(default)]
+    pub saw: Vec<String>,
     /// What those steps came to, the newest last.
     #[serde(default)]
     pub tried: Vec<String>,
@@ -611,6 +618,13 @@ impl Project {
         self.items.iter_mut().find(|i| i.n == n)
     }
 
+    /// "3 of 12 proven", and what was left out, which isn't proven either.
+    pub fn score(&self) -> String {
+        match self.items.len() - self.counted() {
+            0 => format!("{} of {} proven", self.proven(), self.items.len()),
+            n => format!("{} of {} proven, {n} left out", self.proven(), self.items.len()),
+        }
+    }
     /// Lines that count: everything not left out.
     pub fn counted(&self) -> usize {
         self.items.iter().filter(|i| i.st != St::LeftOut).count()
@@ -716,7 +730,7 @@ impl Project {
         }
         let Some(i) = self.item(n) else { return false };
         let first: Vec<u32> = if i.full { self.items.iter().filter(|x| !x.full).map(|x| x.n).collect() } else { i.after.clone() };
-        first.iter().filter_map(|k| self.item(*k)).filter(|x| !matches!(x.st, St::Proven | St::LeftOut)).any(|x| self.asked_about(x.n) || (!i.full && self.waits_on_person(x.n, deep + 1)))
+        first.iter().filter_map(|k| self.item(*k)).filter(|x| x.st != St::Proven && !(i.full && x.st == St::LeftOut)).any(|x| self.asked_about(x.n) || (!i.full && self.waits_on_person(x.n, deep + 1)))
     }
 
     /// Everything a line comes after is proven (or left out).
@@ -725,8 +739,18 @@ impl Project {
         if i.full {
             self.items.iter().filter(|x| !x.full).all(ok)
         } else {
-            i.after.iter().filter_map(|n| self.item(*n)).all(ok)
+            self.behind_it(i, 0)
         }
+    }
+    /// What a left-out line waited for is still needed by the lines after it:
+    /// dropping a middle step doesn't let the last one start first.
+    fn behind_it(&self, i: &Item, deep: usize) -> bool {
+        deep > ITEMS_MAX
+            || i.after.iter().filter_map(|n| self.item(*n)).all(|x| match x.st {
+                St::Proven => true,
+                St::LeftOut => self.behind_it(x, deep + 1),
+                _ => false,
+            })
     }
 
     /// The next step to take in the folder: (line, true for a test).
@@ -930,7 +954,10 @@ impl Project {
                     i.test = test.clone();
                 }
                 i.afresh();
+                // what the last test found is still so
+                let was: Vec<String> = i.problems.drain(..).filter(|w| !w.starts_with("The person changed this line.")).collect();
                 i.problems = vec![format!("The person changed this line. It now has to be true that: {text}")];
+                i.problems.extend(was);
                 // something is there already: change it rather than start over
                 i.st = if matches!(i.st, St::Todo) { St::Todo } else { St::Fix };
             }
@@ -979,6 +1006,18 @@ impl Project {
             self.max_usd = l.max(self.spent());
         }
         self.settle_team();
+    }
+
+    /// What the person said in the talk lately: the ones who build and test
+    /// don't see the talk itself.
+    pub fn said_lately(&self) -> String {
+        let mut v: Vec<String> = self.talk.iter().rev().filter(|l| l.who == 0 && !l.text.trim().is_empty()).take(8).map(|l| format!("- {}", crate::truncate(&crate::guard::scrub(&l.text).0, 400))).collect();
+        v.reverse();
+        if v.is_empty() {
+            String::new()
+        } else {
+            format!("\nWhat the person told the chief lately, the newest last:\n{}\n", crate::guard::quote(&v.join("\n")))
+        }
     }
 
     /// The person's own words and answers, for prompts.

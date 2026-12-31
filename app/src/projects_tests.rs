@@ -1233,3 +1233,207 @@ fn a_fix_in_the_persons_own_folder_is_tested_though_the_copy_shows_nothing() {
     t.end(&j, "{\"done\": true, \"made\": \"mended it in your folder\"}", None);
     assert_eq!(t.p(id).work_job.as_ref().unwrap().kind, JobKind::Test(1));
 }
+
+// ------------------------------------------------ what each agent is given
+
+impl Team {
+    fn asked_of(&self, id: u64) -> String {
+        let j = self.p(id).work_job.clone().expect("a step runs");
+        self.app.agent_by_id(j.agent).unwrap().prompts[&j.qid].clone()
+    }
+}
+
+#[test]
+fn a_long_line_is_kept_whole_in_the_plan_and_in_a_change() {
+    let mut t = team("long");
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.chief_says(id, "{}");
+    let (b, te) = (t.h(t.build), t.h(t.test));
+    let long = format!("The page shows {} and the last word is saffron", "every mug with its price and its glaze, ".repeat(8));
+    let how = format!("{} and look for turmeric", "Open the page, count the mugs, compare the prices. ".repeat(20));
+    t.chief_says(id, &format!("{{\"items\": [{{\"text\": \"{long}\", \"test\": \"{how}\", \"builder\": \"{b}\", \"tester\": \"{te}\"}}], \"team\": [{{\"agent\": \"{b}\", \"builds\": true}}, {{\"agent\": \"{te}\", \"tests\": true}}]}}"));
+    assert!(t.p(id).item(1).unwrap().text.ends_with("saffron"));
+    assert!(t.p(id).item(1).unwrap().test.ends_with("turmeric"));
+    t.app.approve_project(id).unwrap();
+    t.app.project_say(id, "Say it better");
+    t.app.tick_projects();
+    let new = long.replace("saffron", "cardamom");
+    t.chief_says(id, &format!("{{\"reply\": \"Yes.\", \"change\": {{\"why\": \"clearer\", \"edit\": [{{\"n\": 1, \"text\": \"{new}\", \"test\": \"\"}}]}}}}"));
+    t.app.answer_change(id, true);
+    assert!(t.p(id).item(1).unwrap().text.ends_with("cardamom"));
+}
+
+#[test]
+fn the_builder_gets_what_the_tester_saw_also_after_the_line_changed() {
+    let (mut t, id) = one_built("saw");
+    let j = t.p(id).work_job.clone().unwrap();
+    t.writes(id, &[("proof/what-the-page-has.md", "the list is called shelf")]);
+    let fail = "{\"result\": \"not_working\", \"problems\": [\"No mug is found\"], \"checks\": [{\"did\": \"Looked at the live list\", \"saw\": \"It is called shelf now\", \"quote\": \"ol.shelf 8\"}]}";
+    t.end(&j, fail, None);
+    let said = t.asked_of(id);
+    assert!(said.contains("ol.shelf 8") && said.contains("It is called shelf now") && said.contains("proof/what-the-page-has.md"), "{said}");
+    // a reworded line still comes with what was found
+    t.app.projects.get_mut(id).unwrap().change = Some(Change { id: 5, edit: vec![(1, "The page opens and shows mugs".into(), String::new())], ..Default::default() });
+    t.app.answer_change(id, true);
+    t.app.tick_projects();
+    let said = t.asked_of(id);
+    assert!(said.contains("The person changed this line") && said.contains("ol.shelf 8") && said.contains("No mug is found"), "{said}");
+}
+
+#[test]
+fn what_the_person_says_in_the_talk_reaches_whoever_builds_and_tests() {
+    let (mut t, id) = one_built("told");
+    t.app.project_say(id, "I counted them on the real page and it says 0 for shelf");
+    t.app.tick_projects();
+    t.chief_says(id, "{\"reply\": \"Thank you.\"}");
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"No mug is found\"]}", None);
+    assert!(t.asked_of(id).contains("it says 0 for shelf"), "the builder");
+    t.builds(id, 1, &[("work/index.html", "two")]);
+    assert!(t.asked_of(id).contains("it says 0 for shelf"), "the tester");
+}
+
+#[test]
+fn a_line_whose_middle_step_is_dropped_still_waits_for_what_came_before() {
+    let mut t = team("chain");
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    let p = t.app.projects.get_mut(id).unwrap();
+    p.items.insert(2, Item { n: 9, text: "The mugs ship".into(), test: "Order one".into(), builder: t.build, tester: t.test, after: vec![2], ..Default::default() });
+    t.app.approve_project(id).unwrap();
+    let p = t.app.projects.get_mut(id).unwrap();
+    p.item_mut(2).unwrap().st = St::LeftOut;
+    assert!(!p.ready(p.item(9).unwrap()), "line 1 isn't proven, and 9 needed it through 2");
+    p.item_mut(1).unwrap().st = St::Proven;
+    assert!(p.ready(p.item(9).unwrap()));
+}
+
+#[test]
+fn everyone_is_told_what_they_can_reach() {
+    let mut t = team("reach");
+    for a in &mut t.app.agents {
+        a.web = a.id == t.test;
+    }
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.chief_says(id, "{}");
+    let j = t.p(id).chief_job.clone().unwrap();
+    let said = t.app.agent_by_id(j.agent).unwrap().prompts[&j.qid].clone();
+    let line = |id: u64| said.lines().find(|l| l.contains(&t.h(id))).unwrap().to_string();
+    assert!(line(t.test).contains("has a browser") && line(t.build).contains("no browser"), "{said}");
+    assert!(said.contains("can't do here"), "and what nobody can test");
+    let (b, te) = (t.h(t.build), t.h(t.test));
+    t.chief_says(id, &format!("{{\"items\": [{{\"text\": \"The page opens\", \"builder\": \"{b}\", \"tester\": \"{te}\"}}], \"team\": [{{\"agent\": \"{b}\", \"builds\": true}}, {{\"agent\": \"{te}\", \"tests\": true}}]}}"));
+    t.app.approve_project(id).unwrap();
+    t.app.tick_projects();
+    let said = t.asked_of(id);
+    assert!(said.contains("You have no browser") && said.contains("only with the person's yes"), "{said}");
+    t.app.projects.get_mut(id).unwrap().commands = true;
+    t.builds(id, 1, &[("work/index.html", "one")]);
+    let said = t.asked_of(id);
+    assert!(said.contains("You have a browser") && said.contains("You may run commands"), "{said}");
+}
+
+#[test]
+fn done_without_a_word_isnt_passed_on_as_a_result() {
+    let (mut t, id) = one_built("done");
+    for (words, want) in [("", "gave no result"), ("It says 8", "It says 8")] {
+        let j = t.p(id).work_job.clone().unwrap();
+        t.end(&j, &format!("{{\"result\": \"needs_person\", {WANTS}}}"), None);
+        let a = t.open(id)[0].id;
+        t.app.answer_ask(id, a, Reply::Done, words).unwrap();
+        t.app.tick_projects();
+        assert!(t.asked_of(id).contains(want), "{}", t.asked_of(id));
+    }
+}
+
+#[test]
+fn a_report_says_how_much_was_left_out() {
+    let (mut t, id) = one_built("left-out");
+    t.app.wrap_up_project(id);
+    t.chief_says(id, "{\"have\": \"A page nobody has proven.\"}");
+    let report = std::fs::read_to_string(t.p(id).folder.join("report.md")).unwrap();
+    assert!(report.contains("0 of 3 proven, 3 left out"), "{report}");
+}
+
+// ------------------------------------------------------- the stand-in project
+
+/// How a stand-in agent answers: from what it was told, and nothing else.
+struct Acts {
+    /// The builder mends it once it's told what the real page has.
+    learns: bool,
+    /// The tester can reach the page only after the person helped.
+    blind: bool,
+    /// The builder is refused a command it needs.
+    refused: bool,
+}
+
+/// Runs a project to its end with scripted agents. The person presses the
+/// first button on every card and writes nothing, as people do. Returns how
+/// many steps it took.
+fn play(tag: &str, acts: Acts) -> (Team, u64, usize) {
+    let mut t = team(tag);
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    t.app.approve_project(id).unwrap();
+    t.app.tick_projects();
+    let mut helped = !acts.blind;
+    for step in 0..60 {
+        let p = t.p(id);
+        if p.state == State::Reporting || p.state == State::Finished || p.open_asks().any(|a| a.kind == AskKind::Stuck) {
+            return (t, id, step);
+        }
+        let Some(j) = p.work_job.clone() else {
+            let a = t.open(id).first().cloned().expect("it either works or asks: it never just sits there");
+            let r = if matches!(a.kind, AskKind::Allow { .. }) { Reply::AllowAll } else { Reply::Done };
+            helped |= a.kind == AskKind::Do;
+            t.app.answer_ask(id, a.id, r, "").unwrap();
+            t.app.tick_projects();
+            continue;
+        };
+        let said = t.asked_of(id);
+        match j.kind {
+            JobKind::Build(n) => {
+                if acts.refused && !t.p(id).commands {
+                    t.app.projects.asked(j.qid, "Run a command".into(), "node work/check.js".into(), "Bash(node work/check.js)".into());
+                }
+                // a first guess, and the right one only from what the tester saw
+                let right = n != 1 || (acts.learns && said.contains("ol.shelf 8"));
+                t.writes(id, &[(&format!("work/part{n}.js"), &format!("{} {step}", if right { "shelf" } else { "a guess" }))]);
+                t.end(&j, &format!("{{\"done\": true, \"made\": \"part {n}\", {WANTS}}}"), None);
+            }
+            JobKind::Test(n) => {
+                let folder = t.p(id).folder.clone();
+                let good = std::fs::read_to_string(folder.join("work/part1.js")).unwrap().contains("shelf");
+                t.app.projects.did(j.qid, "c".into(), "mcp__browser__browser_navigate".into(), "http://localhost".into());
+                t.app.projects.got(j.qid, "c", false, "ol.shelf 8".into());
+                if !helped {
+                    t.end(&j, &format!("{{\"result\": \"needs_person\", {WANTS}}}"), None);
+                } else if n == 1 && !good {
+                    t.end(&j, &format!("{{\"result\": \"not_working\", \"problems\": [\"No mug is found\"], \"checks\": [{{\"did\": \"Looked\", \"saw\": \"8 on the shelf\", \"quote\": \"ol.shelf 8\"}}], {WANTS}}}"), None);
+                } else {
+                    t.end(&j, "{\"result\": \"works\", \"checks\": [{\"did\": \"Looked\", \"saw\": \"8 mugs\", \"quote\": \"ol.shelf 8\"}]}", None);
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    panic!("60 steps and neither proven nor a question: {:?}", t.p(id).items);
+}
+
+#[test]
+fn a_stand_in_project_with_everything_against_it_ends_in_proven_work() {
+    let (t, id, steps) = play("standin", Acts { learns: true, blind: true, refused: true });
+    let p = t.p(id);
+    assert!(p.all_proven(), "{:?} {:?}", p.items, t.open(id));
+    assert!(p.commands, "the refused command reached the person");
+    assert!(steps <= 14, "{steps} steps");
+}
+
+#[test]
+fn a_stand_in_project_that_cant_work_ends_in_a_clear_question() {
+    let (t, id, steps) = play("standin-no", Acts { learns: false, blind: true, refused: true });
+    let a = t.open(id).into_iter().find(|a| a.kind == AskKind::Stuck).expect("a question");
+    assert!(a.items == [1] && a.why.contains("No mug is found") && a.why.contains("cost"), "{}", a.why);
+    assert!(t.p(id).work_job.is_none());
+    assert!(steps <= 14, "{steps} steps");
+}

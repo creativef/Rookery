@@ -1037,7 +1037,7 @@ pub(crate) fn finished(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project) {
             back(ui, st);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| more_menu(ui, app, st, p));
         });
-        who_head(ui, app, p.chief, &format!("{} is finished", p.name), &format!("{} of {} proven, {} spent.", p.proven(), p.counted(), spent_words(app, p)));
+        who_head(ui, app, p.chief, &format!("{} is finished", p.name), &format!("{}. {} spent.", p.score(), spent_words(app, p)));
         tabs(ui, &mut st.tab, &[(Tab::Overview, "Report".into()), (Tab::List, "Proof".into()), (Tab::Folder, "Folder".into()), (Tab::Chief, chief.clone())]);
         trouble_card(ui, app, p);
         change_card(ui, app, p);

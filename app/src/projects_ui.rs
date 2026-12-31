@@ -228,7 +228,7 @@ fn why_paused(app: &App, p: &Project) -> String {
 pub(crate) fn status(app: &App, p: &Project) -> (String, String) {
     let chief = app.name_of(p.chief);
     let n = p.needs();
-    let proven = format!("{} of {} proven", p.proven(), p.counted());
+    let proven = if p.state == State::Finished { p.score() } else { format!("{} of {} proven", p.proven(), p.counted()) };
     if p.trouble.is_some() {
         return (if p.state.started() { proven } else { "Not planned yet".into() }, format!("{chief} got stuck and needs you."));
     }
