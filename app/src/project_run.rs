@@ -379,7 +379,7 @@ impl App {
         p.log("Everyone knows their part. I'll write here when something is proven, and ask you when I need you.");
         for y in p.yours.clone() {
             let items = y.items.iter().copied().filter(|n| there.contains(n)).collect();
-            self.new_ask(i, Ask { id: 0, kind: AskKind::Do, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items, hold: false, at: 0, agent: 0, answer: None });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::Do, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items, hold: false, at: 0, agent: 0, answer: None, beside: false });
         }
         self.papers(i);
         Ok(())
@@ -451,6 +451,12 @@ impl App {
         let p = &mut self.projects.list[i];
         let first = a.items.first().copied();
         let mut said = String::new();
+        // something may be different now, so the same test may tell more
+        for n in &a.items {
+            if let Some(x) = p.item_mut(*n) {
+                x.failed = false;
+            }
+        }
         match (&a.kind, &reply) {
             (AskKind::Allow { grant, detail, .. }, Reply::AllowOnce | Reply::AllowAll) => {
                 if reply == Reply::AllowAll {
@@ -463,7 +469,8 @@ impl App {
                 let (g, d) = (grant.clone(), detail.clone());
                 if let Some(x) = first.and_then(|n| p.item_mut(n)) {
                     x.grants.push(g);
-                    if x.st != St::Built && x.st != St::Recheck {
+                    // asked beside the work: it's there for the next step
+                    if !a.beside && x.st != St::Built && x.st != St::Recheck {
                         x.st = St::Fix;
                         x.problems = vec![format!("The person now allows: {d}. Carry on from where you were.")];
                     }
@@ -472,7 +479,7 @@ impl App {
             (AskKind::Allow { detail, .. }, _) => {
                 said = "Not allowed".into();
                 p.decided.push(format!("They don't allow this: {}. Find another way.{}", crate::truncate(detail, 200), after(&words)));
-                if let Some(x) = first.and_then(|n| p.item_mut(n)).filter(|x| x.st == St::Todo) {
+                if let Some(x) = first.and_then(|n| p.item_mut(n)).filter(|x| x.st == St::Todo && !a.beside) {
                     x.st = St::Fix;
                     x.problems = vec!["The person didn't allow a step you wanted to take. Do it another way.".into()];
                 }
@@ -511,16 +518,19 @@ impl App {
                 let to = if let Reply::GiveTo(to) = r { Some(*to) } else { None };
                 said = if to.is_some() { "Someone else tries".into() } else { "Another try".into() };
                 if let Some(x) = first.and_then(|n| p.item_mut(n)) {
-                    x.tries = 0;
-                    x.errors = 0;
-                    x.voids = 0;
+                    x.afresh();
                     if !words.is_empty() {
                         x.problems.push(format!("A hint from the person: {words}"));
                     }
                     if let Some(to) = to {
                         x.builder = to;
                     }
-                    x.st = if x.st == St::Todo { St::Todo } else { St::Fix };
+                    // a tick that keeps getting lost needs a test, not a fix
+                    x.st = match x.st {
+                        St::Todo => St::Todo,
+                        St::Recheck if to.is_none() && words.is_empty() => St::Recheck,
+                        _ => St::Fix,
+                    };
                 }
                 if let Some(to) = to {
                     if let Some(m) = p.team.iter_mut().find(|m| m.agent == to) {
@@ -821,7 +831,7 @@ impl App {
         let before: Vec<String> = p.talk[..from].iter().rev().take(8).rev().map(|l| format!("{}: {}", if l.who == 0 { "The person" } else { "You" }, crate::truncate(&l.text, 300))).collect();
         let learned = learned_part(p);
         let prompt = format!(
-            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. A team is {six} at most, you included, and each agent you draft takes a place. There {left} now, and when it's full the person picks who steps aside. So draft as few as you can, and one agent for two skills when one could have both. Otherwise leave \"missing\" empty.\n\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
+            "{RULES}\n\nYou are the chief of staff for this project. You answer the person, and you never change a file yourself.\n\n{}\n{learned}\nThe talk so far:\n{}\n\nWhat the person says now:\n{}\n\nAnswer in a few plain sentences. If you need to know something, look in the folder.\nIf what they say changes what has to be true, who's on the team or how much it may spend, don't just agree: put it in \"change\", and they'll see what it does and say yes or no. If nothing has to change, leave \"change\" null.\nYour words start no work. When something on the list doesn't work, or the person wants it fixed, put it in \"fix\": it goes back to its builder at once, with what you write in \"what\". Never say that an agent will do something unless it's in \"fix\" or \"change\"; if you put it in neither, say that nothing starts by itself. Before you ask the person to look something up or do it, read what the testers wrote in proof/, and never ask them for work an agent here can do.\nIf it needs a skill that nobody listed above has, on the team or not, put it in \"missing\" with a draft of an agent who has it; the person decides. In its \"items\" use the item numbers, and for lines you add in this change \"new\": [1] for the first of them. A team is {six} at most, you included, and each agent you draft takes a place. There {left} now, and when it's full the person picks who steps aside. So draft as few as you can, and one agent for two skills when one could have both. Otherwise leave \"missing\" empty.\n\nReply with only this JSON:\n{{\"reply\": \"...\", \"change\": null or {{\"why\": \"...\", \"add\": [{{\"text\": \"...\", \"test\": \"what the tester does and must see\", \"by_reading\": false, \"judge\": false, \"builder\": \"@handle\", \"tester\": \"@handle\", \"after\": [1]}}], \"edit\": [{{\"n\": 3, \"text\": \"...\", \"test\": \"...\"}}], \"remove\": [4], \"agents\": [{{\"agent\": \"@handle\", \"job\": \"...\", \"builds\": true, \"tests\": false}}], \"limit\": null}}, \"fix\": [{{\"n\": 3, \"what\": \"what's wrong, and what it has to do\"}}], \"files\": [{{\"name\": \"...\", \"for\": \"...\"}}], \"missing\": [{MISSING}]}}",
             self.digest(i),
             if before.is_empty() { "(nothing yet)".into() } else { before.join("\n") },
             crate::guard::quote(&new.join("\n\n")),
@@ -1082,6 +1092,11 @@ impl App {
     fn settle_job(&mut self, i: usize, j: &Job) {
         let (usd, tokens) = self.job_used(j.qid);
         self.projects.list[i].add_used(j.agent, usd, tokens);
+        if let JobKind::Build(n) | JobKind::Test(n) = j.kind {
+            if let Some(x) = self.projects.list[i].item_mut(n) {
+                x.usd += usd;
+            }
+        }
     }
 
     /// How a job ended, if it has.
@@ -1158,6 +1173,8 @@ impl App {
                 p.talk.push(Line { who: j.agent, at, text: if reply.is_empty() { "I've read it.".into() } else { reply } });
                 p.heard = p.talk.len();
                 p.talk.append(&mut later);
+                self.send_lines_back(i, v.as_ref());
+                let p = &mut self.projects.list[i];
                 if let Some(c) = change {
                     p.change = Some(Change { id: cid, ..c });
                     let name = p.name.clone();
@@ -1173,8 +1190,46 @@ impl App {
         }
     }
 
+    /// Lines the chief says have to be fixed go back to their builder now.
+    fn send_lines_back(&mut self, i: usize, v: Option<&Value>) {
+        let list: Vec<(u32, String)> = v.and_then(|v| v["fix"].as_array()).map(|a| a.iter().filter_map(|x| Some((x["n"].as_u64()? as u32, text_of(x, "what", 600)))).filter(|x| !x.1.is_empty()).take(6).collect()).unwrap_or_default();
+        for (n, what) in list {
+            let p = &self.projects.list[i];
+            let Some(x) = p.item(n).filter(|x| x.st != St::LeftOut).cloned() else { continue };
+            let name = crate::truncate(&x.text, 90);
+            if !matches!(p.state, State::Running | State::Paused) {
+                self.projects.list[i].log(format!("Nothing has started on \u{201c}{name}\u{201d}: the project isn't running. Ask for a change of plan to open it again."));
+                continue;
+            }
+            // whoever is on it now is working from the old words
+            if let Some(j) = p.work_job.clone().filter(|j| matches!(j.kind, JobKind::Build(k) | JobKind::Test(k) if k == n)) {
+                self.stop_step(i, j);
+            }
+            let to = self.name_of(x.builder);
+            let p = &mut self.projects.list[i];
+            if let Some(x) = p.item_mut(n) {
+                if x.st != St::Todo {
+                    x.st = St::Fix;
+                }
+                x.problems.retain(|w| *w != what);
+                x.problems.push(what);
+            }
+            let when = if p.asked_about(n) {
+                " once you've answered what it's waiting for"
+            } else if p.state == State::Paused {
+                " when you carry on"
+            } else {
+                ""
+            };
+            p.log(format!("\u{201c}{name}\u{201d} goes back to {to}{when}."));
+        }
+    }
+
     fn ask_report(&mut self, i: usize) {
         self.projects.list[i].state = State::Reporting;
+        for a in self.projects.list[i].asks.iter_mut().filter(|a| a.beside && a.answer.is_none()) {
+            a.answer = Some("It was finished without it".into());
+        }
         let p = &self.projects.list[i];
         let left: Vec<String> = p.items.iter().filter(|x| x.st == St::LeftOut).map(|x| format!("- {}", x.text)).collect();
         let prompt = format!(
@@ -1230,6 +1285,9 @@ impl App {
             return;
         }
         let Some((n, test)) = self.projects.list[i].next_step() else { return };
+        if self.round_too_often(i, n) {
+            return;
+        }
         // everyone who's needed is still here
         let p = &mut self.projects.list[i];
         let gone: Vec<u64> = p.team.iter().map(|m| m.agent).filter(|a| !self.agents.iter().any(|x| x.id == *a && !x.archived && x.provider.is_real())).collect();
@@ -1276,6 +1334,22 @@ impl App {
             }
             Err(e) => self.stop_for(i, Pause::Engine { agent: who, why: e }),
         }
+    }
+
+    /// The last net: a line that has had too many steps without a tick, or
+    /// that keeps losing it, stops here whatever the reasons were.
+    fn round_too_often(&mut self, i: usize, n: u32) -> bool {
+        let Some(x) = self.projects.list[i].item(n) else { return false };
+        let why = if x.rounds >= ROUNDS {
+            format!("It has had {} steps and isn't proven, so I've stopped it.", x.rounds)
+        } else if x.lost >= LOST && x.st == St::Recheck {
+            format!("It has lost its tick {} times, so I've stopped testing it. The last time: {}.", x.lost, x.problems.join("; "))
+        } else {
+            return false;
+        };
+        let tried = if x.tried.is_empty() { String::new() } else { format!("\n\nWhat was tried, the newest last:\n{}", x.tried.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")) };
+        self.ask_stuck(i, n, format!("{why}{tried}"));
+        true
     }
 
     fn stop_for(&mut self, i: usize, why: Pause) {
@@ -1384,8 +1458,11 @@ impl App {
             self.recheck(i, None);
             return;
         }
+        if let Some(x) = self.projects.list[i].item_mut(n) {
+            x.rounds = x.rounds.saturating_add(1);
+        }
         // a step the engine refused without the person's yes
-        let refused = j.refused.first().cloned();
+        let refused = j.refused.iter().find(|r| matters(r)).or(j.refused.first()).cloned();
         let ok = if test { v["result"].as_str() == Some("works") } else { v["done"].as_bool() != Some(false) && !(v.is_null() && out.text.trim().is_empty()) };
         let asks: Vec<Yours> = v["needs_person"].as_array().map(|a| a.iter().filter_map(yours_of).take(4).collect()).unwrap_or_default();
         let files = self.files_of(&j);
@@ -1394,8 +1471,36 @@ impl App {
         } else {
             self.build_ended(i, n, &j, &v, &out.text, files, ok, refused, asks);
         }
+        self.note_try(i, n, test, j.agent);
         self.recheck(i, Some(n));
         self.papers(i);
+    }
+
+    /// One line on what a step came to, for the day the line gets stuck.
+    fn note_try(&mut self, i: usize, n: u32, test: bool, agent: u64) {
+        let who = self.name_of(agent);
+        let Some(x) = self.projects.list[i].item_mut(n).filter(|x| x.st != St::Proven) else { return };
+        let what = match (test, x.problems.last()) {
+            (true, Some(p)) => format!("{who} tested it: {}", crate::truncate(p, 160)),
+            (true, None) => format!("{who} tested it."),
+            (false, _) => format!("{who} worked on it: {}", crate::truncate(&x.made, 160)),
+        };
+        x.tried.push(what);
+        if x.tried.len() > 6 {
+            x.tried.remove(0);
+        }
+    }
+
+    /// A step that ended well enough may still have been kept from running
+    /// something it needed: one card at a time, and the work goes on.
+    fn offer_commands(&mut self, i: usize, n: u32, agent: u64, refused: Option<(String, String, String)>) {
+        let p = &self.projects.list[i];
+        let Some((action, detail, grant)) = refused.filter(matters) else { return };
+        let settled = p.asks.iter().any(|a| matches!(&a.kind, AskKind::Allow { detail: d, .. } if a.answer.is_none() || a.answer.as_deref().is_some_and(|w| w.starts_with("Not allowed")) || *d == detail));
+        if p.commands || settled {
+            return;
+        }
+        self.ask_allow(i, n, agent, action, detail, grant, true);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1410,11 +1515,18 @@ impl App {
             p.try_it = o;
             p.try_steps = texts_of(v, "start", 6);
         }
+        // the test failed and the fix touched nothing: the same test again
+        // could only say the same
+        let mut same = false;
+        // changes in the person's own folders aren't in the safety copy
+        let sees_all = !p.inputs.iter().any(|x| x.may_change);
         if let Some(x) = p.item_mut(n) {
             x.errors = 0;
             if !made.is_empty() {
                 x.made = made;
             }
+            same = sees_all && x.failed && files.is_empty();
+            x.failed = same;
             add_new(&mut x.files, files);
             if !x.by.contains(&j.agent) {
                 x.by.push(j.agent);
@@ -1436,34 +1548,52 @@ impl App {
                 x.st = St::Todo;
             }
             for y in asks {
-                self.ask_do(i, n, j.agent, y);
+                self.ask_do(i, n, j.agent, y, false);
             }
             if self.add_hires(i, missing) > 0 {
                 self.hire_notice(i);
             }
             return;
         }
-        if !ok || !asks.is_empty() {
+        if !ok {
             if let Some(x) = self.projects.list[i].item_mut(n) {
                 x.st = St::Todo;
             }
         }
         if !ok && asks.is_empty() {
-            if let Some((action, detail, grant)) = refused.filter(|r| !r.2.is_empty()) {
-                self.ask_allow(i, n, j.agent, action, detail, grant);
+            if let Some((action, detail, grant)) = refused.clone().filter(|r| !r.2.is_empty()) {
+                self.ask_allow(i, n, j.agent, action, detail, grant, false);
                 return;
             }
             // it says it isn't done, and not why: another go, then the person
             self.failed_try(i, n, vec!["The last attempt stopped before it was done.".into()]);
             return;
         }
-        for y in asks {
-            self.ask_do(i, n, j.agent, y);
+        if ok {
+            self.offer_commands(i, n, j.agent, refused);
         }
-        if ok && judge && !self.projects.list[i].asked_about(n) {
+        if ok && same {
+            if asks.is_empty() {
+                let mut problems = self.projects.list[i].item(n).map(|x| x.problems.clone()).unwrap_or_default();
+                let none = "The last attempt changed no file, so there was nothing new to test.".to_string();
+                problems.retain(|p| *p != none);
+                problems.push(none);
+                self.failed_try(i, n, problems);
+                return;
+            }
+            // it can't be mended without the person
+            if let Some(x) = self.projects.list[i].item_mut(n) {
+                x.st = St::Fix;
+            }
+        }
+        // what's finished is tested, whatever else it would like
+        for y in asks {
+            self.ask_do(i, n, j.agent, y, ok && !same);
+        }
+        if ok && !same && judge && !self.projects.list[i].asked_about(n) {
             let text = self.projects.list[i].item(n).map(|x| x.text.clone()).unwrap_or_default();
             let made = self.projects.list[i].item(n).map(|x| x.made.clone()).unwrap_or_default();
-            self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this right?".into(), why: format!("{text}\n\nOnly you can say. {}", crate::truncate(&made, 400)), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: j.agent, answer: None });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this right?".into(), why: format!("{text}\n\nOnly you can say. {}", crate::truncate(&made, 400)), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: j.agent, answer: None, beside: false });
         }
     }
 
@@ -1482,8 +1612,15 @@ impl App {
         let x = self.projects.list[i].item(n).cloned().unwrap_or_default();
         let result = v["result"].as_str().unwrap_or("");
         let problems = texts_of(v, "problems", 8);
-        if !meddled.is_empty() {
-            self.test_void(i, n, format!("the tester changed the work while testing it ({})", crate::mail::names_list(&meddled.iter().take(3).cloned().collect::<Vec<_>>())));
+        let names = |v: &[String]| crate::mail::names_list(&v.iter().take(3).cloned().collect::<Vec<_>>());
+        let own: Vec<String> = meddled.iter().filter(|f| tester_did(&self.projects.list[i], &j.steps, f)).cloned().collect();
+        if !own.is_empty() {
+            self.test_void(i, n, format!("the tester changed the work while testing it ({})", names(&own)));
+            return;
+        }
+        // someone else did: what failed still failed, but what worked may not
+        if !meddled.is_empty() && result == "works" {
+            self.test_void(i, n, format!("the work changed while it was being tested ({}), and the tester didn't do that", names(&meddled)));
             return;
         }
         if result == "works" {
@@ -1494,10 +1631,11 @@ impl App {
                     let (steps, checks) = keep_steps(&j.steps, checks);
                     let p = &mut self.projects.list[i];
                     if let Some(x) = p.item_mut(n) {
+                        let lost = x.lost;
+                        x.afresh();
+                        // a tick that comes and goes is counted on its own
+                        x.lost = lost;
                         x.st = St::Proven;
-                        x.tries = 0;
-                        x.errors = 0;
-                        x.voids = 0;
                         x.problems.clear();
                         x.proof = Some(Proof { by: j.agent, at: now, checks, steps, prints, pics });
                     }
@@ -1507,24 +1645,34 @@ impl App {
             }
             return;
         }
-        if result == "needs_person" || !asks.is_empty() {
-            if let Some(x) = self.projects.list[i].item_mut(n) {
-                x.st = if x.full { St::Todo } else { St::Built };
+        if result != "not_working" && (result == "needs_person" || !asks.is_empty()) {
+            // the engine kept it from running something: that's the question
+            if asks.is_empty() {
+                if let Some((action, detail, grant)) = refused.clone().filter(|r| !r.2.is_empty()) {
+                    self.test_waits(i, n, "it wasn't allowed to run something");
+                    self.ask_allow(i, n, j.agent, action, detail, grant, false);
+                    return;
+                }
+            }
+            let why = if asks.is_empty() { problems.join(" ") } else { asks.iter().map(|y| y.title.clone()).collect::<Vec<_>>().join("; ") };
+            if self.test_waits(i, n, &format!("it needed the person ({})", crate::truncate(&why, 300))) >= TRIES {
+                self.ask_stuck(i, n, format!("It has been tested {TRIES} times and each time the test needed something from you, or proved nothing. The last time: {}", crate::truncate(&why, 300)));
+                return;
             }
             if asks.is_empty() {
-                self.ask_do(i, n, j.agent, Yours { title: format!("Help test: {}", crate::truncate(&x.text, 80)), why: if problems.is_empty() { format!("{} can't test this without you.", self.name_of(j.agent)) } else { problems.join(" ") }, ..Default::default() });
+                self.ask_do(i, n, j.agent, Yours { title: format!("Help test: {}", crate::truncate(&x.text, 80)), why: if problems.is_empty() { format!("{} can't test this without you.", self.name_of(j.agent)) } else { problems.join(" ") }, ..Default::default() }, false);
             }
             for y in asks {
-                self.ask_do(i, n, j.agent, y);
+                self.ask_do(i, n, j.agent, y, false);
             }
             return;
         }
-        if let Some((action, detail, grant)) = refused.filter(|r| !r.2.is_empty()) {
-            if let Some(x) = self.projects.list[i].item_mut(n) {
-                x.st = if x.full { St::Todo } else { St::Built };
+        if result != "not_working" {
+            if let Some((action, detail, grant)) = refused.clone().filter(|r| !r.2.is_empty()) {
+                self.test_waits(i, n, "it wasn't allowed to run something");
+                self.ask_allow(i, n, j.agent, action, detail, grant, false);
+                return;
             }
-            self.ask_allow(i, n, j.agent, action, detail, grant);
-            return;
         }
         if result != "not_working" {
             self.test_void(i, n, "it didn't say whether it works".into());
@@ -1542,12 +1690,39 @@ impl App {
             }
         }
         self.failed_try(i, n, problems);
+        if let Some(x) = self.projects.list[i].item_mut(n) {
+            x.failed = true;
+        }
+        // it doesn't work, so it's fixed now; what the tester would like from
+        // the person is kept beside it
+        self.offer_commands(i, n, j.agent, refused);
+        self.drop_beside(i, n, "The tester asked for something newer");
+        for y in asks {
+            self.ask_do(i, n, j.agent, y, true);
+        }
         if !blame.is_empty() {
             if let Some(x) = self.projects.list[i].item_mut(n) {
                 x.st = St::Todo;
             }
         }
         let _ = folder;
+    }
+
+    /// A test that has to wait for the person: it proved nothing yet, and it
+    /// runs again after they answer. Returns how many proved nothing so far.
+    fn test_waits(&mut self, i: usize, n: u32, why: &str) -> u8 {
+        let Some(x) = self.projects.list[i].item_mut(n) else { return 0 };
+        x.voids += 1;
+        x.problems = vec![why.to_string()];
+        x.st = if x.full { St::Todo } else { St::Built };
+        x.voids
+    }
+
+    /// Close what was asked beside a line, now that it no longer matters.
+    fn drop_beside(&mut self, i: usize, n: u32, why: &str) {
+        for a in self.projects.list[i].asks.iter_mut().filter(|a| a.beside && a.answer.is_none() && a.items == [n] && !matches!(a.kind, AskKind::Allow { .. })) {
+            a.answer = Some(why.into());
+        }
     }
 
     /// A test that proved nothing. Twice in a row counts as a failed one.
@@ -1580,24 +1755,27 @@ impl App {
             return;
         }
         let x = self.projects.list[i].item(n).cloned().unwrap_or_default();
-        self.new_ask(i, Ask { id: 0, kind: AskKind::Stuck, title: format!("Stuck on: {}", crate::truncate(&x.text, 100)), why, steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: x.builder, answer: None });
+        let why = if x.usd >= 0.005 { format!("{why}\n\nThis line has cost {} so far.", crate::spend::money(x.usd)) } else { why };
+        self.new_ask(i, Ask { id: 0, kind: AskKind::Stuck, title: format!("Stuck on: {}", crate::truncate(&x.text, 100)), why, steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: x.builder, answer: None, beside: false });
     }
-    fn ask_do(&mut self, i: usize, n: u32, agent: u64, y: Yours) {
+    fn ask_do(&mut self, i: usize, n: u32, agent: u64, y: Yours, beside: bool) {
         if self.projects.list[i].open_asks().any(|a| a.title == y.title) {
             // two lines need the same thing: it's one ask
             if let Some(a) = self.projects.list[i].asks.iter_mut().find(|a| a.answer.is_none() && a.title == y.title) {
                 if !a.items.contains(&n) {
                     a.items.push(n);
                 }
+                a.beside &= beside;
             }
             return;
         }
         let kind = if y.steps.is_empty() && y.title.trim_end().ends_with('?') { AskKind::Decide } else { AskKind::Do };
-        self.new_ask(i, Ask { id: 0, kind, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items: vec![n], hold: false, at: 0, agent, answer: None });
+        self.new_ask(i, Ask { id: 0, kind, title: y.title, why: y.why, steps: y.steps, minutes: y.minutes, items: vec![n], hold: false, at: 0, agent, answer: None, beside });
     }
-    fn ask_allow(&mut self, i: usize, n: u32, agent: u64, action: String, detail: String, grant: String) {
+    #[allow(clippy::too_many_arguments)]
+    fn ask_allow(&mut self, i: usize, n: u32, agent: u64, action: String, detail: String, grant: String, beside: bool) {
         let who = self.name_of(agent);
-        self.new_ask(i, Ask { id: 0, kind: AskKind::Allow { action, detail, grant }, title: format!("{who} asks to run something"), why: "It's needed for the next step, and it only runs with your yes.".into(), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent, answer: None });
+        self.new_ask(i, Ask { id: 0, kind: AskKind::Allow { action, detail, grant }, title: format!("{who} asks to run something"), why: if beside { "It couldn't run this to try the work, so it carried on without. It only runs with your yes." } else { "It's needed for the next step, and it only runs with your yes." }.into(), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent, answer: None, beside });
     }
 
     fn step_failed(&mut self, i: usize, n: u32, test: bool, j: &Job, e: &str, now: i64) {
@@ -1620,7 +1798,8 @@ impl App {
                 }
             }
             // the step's permission wasn't used up
-            x.grants = j.grants.clone();
+            let since = std::mem::replace(&mut x.grants, j.grants.clone());
+            add_new(&mut x.grants, since);
             back(x);
         }
         if e == "the job was stopped" {
@@ -1661,11 +1840,16 @@ impl App {
             }
             None => {}
         }
+        let who = self.name_of(j.agent);
         let Some(x) = self.projects.list[i].item_mut(n) else { return };
         x.errors += 1;
+        x.rounds = x.rounds.saturating_add(1);
+        x.tried.push(format!("{who} broke off: {}", crate::truncate(e, 160)));
+        if x.tried.len() > 6 {
+            x.tried.remove(0);
+        }
         if x.errors >= 2 {
             x.errors = 0;
-            let who = self.name_of(j.agent);
             self.ask_stuck(i, n, format!("{who} broke off twice. The last time: {}", crate::truncate(e, 400)));
         } else {
             self.projects.list[i].not_before = now + if cfg!(test) { 0 } else { 5 };
@@ -1674,6 +1858,7 @@ impl App {
 
     /// A line just got its tick.
     fn proven_now(&mut self, i: usize, n: u32) {
+        self.drop_beside(i, n, "It works without it");
         let names: std::collections::HashMap<u64, String> = self.agents.iter().map(|a| (a.id, a.name.clone())).collect();
         let p = &self.projects.list[i];
         p.write_proof(n, &|id| names.get(&id).cloned().unwrap_or_else(|| "someone who left".into()));
@@ -1690,9 +1875,9 @@ impl App {
             let steps = p.try_steps.clone();
             let hold = p.check != CheckIn::OnlyStuck;
             let why = if hold { "Have a look before the rest is built on it. The work waits for you here.".to_string() } else { "Have a look when you like. The work goes on meanwhile.".into() };
-            self.new_ask(i, Ask { id: 0, kind: AskKind::Look, title: "The first version works".into(), why, steps, minutes: 0, items: Vec::new(), hold, at: 0, agent: 0, answer: None });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::Look, title: "The first version works".into(), why, steps, minutes: 0, items: Vec::new(), hold, at: 0, agent: 0, answer: None, beside: false });
         } else if p.check == CheckIn::EveryStep && !p.all_proven() {
-            self.new_ask(i, Ask { id: 0, kind: AskKind::CheckIn, title: format!("{done} of {all} proven"), why: format!("{} The next step starts when you say so.", sentence(&x.text)), steps: Vec::new(), minutes: 0, items: Vec::new(), hold: true, at: 0, agent: 0, answer: None });
+            self.new_ask(i, Ask { id: 0, kind: AskKind::CheckIn, title: format!("{done} of {all} proven"), why: format!("{} The next step starts when you say so.", sentence(&x.text)), steps: Vec::new(), minutes: 0, items: Vec::new(), hold: true, at: 0, agent: 0, answer: None, beside: false });
         }
     }
 
@@ -1707,11 +1892,12 @@ impl App {
                 let judge = self.projects.list[i].item(n).is_some_and(|x| x.judge);
                 if let Some(x) = self.projects.list[i].item_mut(n) {
                     x.st = if judge { St::Built } else { St::Recheck };
+                    x.lost = x.lost.saturating_add(1);
                     x.problems = vec![format!("{} changed after it was proven", crate::mail::names_list(&moved.iter().take(3).cloned().collect::<Vec<_>>()))];
                 }
                 if judge && !self.projects.list[i].asked_about(n) {
                     let text = self.projects.list[i].item(n).map(|x| x.text.clone()).unwrap_or_default();
-                    self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this still right?".into(), why: format!("{text}\n\nIt has changed since you said yes."), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: 0, answer: None });
+                    self.new_ask(i, Ask { id: 0, kind: AskKind::Judge, title: "Is this still right?".into(), why: format!("{text}\n\nIt has changed since you said yes."), steps: Vec::new(), minutes: 0, items: vec![n], hold: false, at: 0, agent: 0, answer: None, beside: false });
                 }
             }
         }

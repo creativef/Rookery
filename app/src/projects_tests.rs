@@ -581,7 +581,7 @@ fn a_changed_line_drops_its_old_question_and_an_old_yes_cannot_prove_it() {
     let id = start(&mut t, CheckIn::OnlyStuck);
     let p = t.app.projects.get_mut(id).unwrap();
     p.items = vec![Item { n: 1, text: "It looks calm".into(), judge: true, st: St::Built, ..Default::default() }];
-    let ask = |id: u64, kind: AskKind| Ask { id, kind, title: "?".into(), why: String::new(), steps: Vec::new(), minutes: 0, items: vec![1], hold: false, at: 0, agent: 0, answer: None };
+    let ask = |id: u64, kind: AskKind| Ask { id, kind, title: "?".into(), why: String::new(), steps: Vec::new(), minutes: 0, items: vec![1], hold: false, at: 0, agent: 0, answer: None, beside: false };
     p.asks = vec![ask(901, AskKind::Judge), ask(902, AskKind::Do)];
     p.apply(&Change { edit: vec![(1, "It looks loud".into(), String::new())], ..Default::default() });
     // what only the person can do is still theirs to do
@@ -938,4 +938,298 @@ fn a_full_team_swaps_halfway_and_a_line_tested_by_someone_who_left_is_tested_aga
     t.app.tick_projects();
     let j = t.p(id).work_job.clone().expect("a test starts");
     assert_eq!((j.kind, j.agent), (JobKind::Test(1), second));
+}
+
+// ------------------------------------------------------ going round in circles
+
+/// The project runs and line 1 has been built once.
+fn one_built(tag: &str) -> (Team, u64) {
+    let mut t = team(tag);
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    t.app.approve_project(id).unwrap();
+    t.app.tick_projects();
+    t.builds(id, 1, &[("work/index.html", "one")]);
+    (t, id)
+}
+
+const WANTS: &str = "\"needs_person\": [{\"title\": \"Look at the live shop\", \"why\": \"I can't sign in.\", \"steps\": [\"Open it\"], \"minutes\": 5}]";
+
+#[test]
+fn a_failed_test_goes_back_to_the_builder_even_when_the_tester_also_asks_for_something() {
+    let (mut t, id) = one_built("fail-ask");
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, &format!("{{\"result\": \"not_working\", \"problems\": [\"The page is blank\"], {WANTS}}}"), None);
+    // the ask is kept, and the builder hears what's wrong without waiting for it
+    assert_eq!(t.open(id).len(), 1);
+    let j = t.p(id).work_job.clone().expect("the work goes on");
+    assert_eq!(j.kind, JobKind::Build(1));
+    assert!(t.app.agent_by_id(j.agent).unwrap().prompts[&j.qid].contains("The page is blank"));
+    assert_eq!(t.p(id).item(1).unwrap().tries, 1, "it counts as a failure");
+    // pressing Done on it doesn't change whose turn it is
+    let a = t.open(id)[0].id;
+    t.app.answer_ask(id, a, Reply::Done, "").unwrap();
+    t.app.tick_projects();
+    assert_eq!(t.p(id).work_job.as_ref().unwrap().kind, JobKind::Build(1));
+    // once the line is proven, nothing is left asking
+    t.builds(id, 1, &[("work/index.html", "two")]);
+    t.tests_ok(id, 1);
+    assert!(t.open(id).iter().all(|a| a.kind != AskKind::Do));
+}
+
+#[test]
+fn a_finished_build_is_tested_even_when_the_builder_also_asks_for_something() {
+    let mut t = team("built-ask");
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    t.app.approve_project(id).unwrap();
+    t.app.tick_projects();
+    let j = t.p(id).work_job.clone().unwrap();
+    t.writes(id, &[("work/index.html", "one")]);
+    t.end(&j, &format!("{{\"done\": true, \"made\": \"the page\", {WANTS}}}"), None);
+    assert_eq!(t.open(id).len(), 1, "the ask is there");
+    assert_eq!(t.p(id).work_job.as_ref().expect("the work goes on").kind, JobKind::Test(1));
+    // a test that needs the person does wait for them, and is then run again
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, &format!("{{\"result\": \"needs_person\", {WANTS}}}"), None);
+    assert_eq!(t.shown(id, 1), Shown::NeedsYou);
+    let a = t.open(id)[0].id;
+    t.app.answer_ask(id, a, Reply::Done, "").unwrap();
+    t.app.tick_projects();
+    assert_eq!(t.p(id).work_job.as_ref().unwrap().kind, JobKind::Test(1));
+}
+
+#[test]
+fn a_test_that_keeps_needing_the_person_stops_asking_and_says_its_stuck() {
+    let (mut t, id) = one_built("ask-ask");
+    for _ in 0..2 {
+        let j = t.p(id).work_job.clone().unwrap();
+        assert_eq!(j.kind, JobKind::Test(1));
+        t.end(&j, &format!("{{\"result\": \"needs_person\", {WANTS}}}"), None);
+        let a = t.open(id)[0].clone();
+        assert_eq!(a.kind, AskKind::Do);
+        t.app.answer_ask(id, a.id, Reply::Done, "").unwrap();
+        t.app.tick_projects();
+    }
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, &format!("{{\"result\": \"needs_person\", {WANTS}}}"), None);
+    assert_eq!(t.open(id)[0].kind, AskKind::Stuck, "{:?}", t.open(id));
+}
+
+#[test]
+fn the_same_test_isnt_run_again_when_the_fix_changed_nothing() {
+    let (mut t, id) = one_built("no-change");
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"The page is blank\"]}", None);
+    let j = t.p(id).work_job.clone().unwrap();
+    assert_eq!(j.kind, JobKind::Build(1));
+    t.end(&j, "{\"done\": true, \"made\": \"nothing new\"}", None);
+    let j = t.p(id).work_job.clone().unwrap();
+    assert_eq!(j.kind, JobKind::Build(1), "nothing changed, so there's nothing new to test");
+    let said = &t.app.agent_by_id(j.agent).unwrap().prompts[&j.qid];
+    assert!(said.contains("changed no file") && said.contains("The page is blank"));
+    t.end(&j, "{\"done\": true, \"made\": \"nothing new\"}", None);
+    assert_eq!(t.open(id)[0].kind, AskKind::Stuck, "three tries come to the person");
+}
+
+#[test]
+fn a_refused_command_reaches_the_person_even_when_the_step_ended_well() {
+    let mut t = team("refused-ok");
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    t.app.approve_project(id).unwrap();
+    t.app.tick_projects();
+    let j = t.p(id).work_job.clone().unwrap();
+    t.app.projects.asked(j.qid, "Run a command".into(), "ls -la work".into(), "Bash(ls -la work)".into());
+    t.app.projects.asked(j.qid, "Run a command".into(), "node work/check.js".into(), "Bash(node work/check.js)".into());
+    t.writes(id, &[("work/index.html", "one")]);
+    t.end(&j, "{\"done\": true, \"made\": \"the page\"}", None);
+    let a = t.open(id);
+    assert_eq!(a.len(), 1, "one card: {a:?}");
+    assert!(matches!(&a[0].kind, AskKind::Allow { detail, .. } if detail == "node work/check.js"), "the one that matters, not a look round: {a:?}");
+    assert_eq!(t.p(id).work_job.as_ref().expect("the work goes on").kind, JobKind::Test(1));
+    // a yes while the test runs leaves the test alone
+    t.app.answer_ask(id, a[0].id, Reply::AllowAll, "").unwrap();
+    assert_eq!(t.p(id).item(1).unwrap().st, St::Testing);
+    assert!(t.p(id).commands);
+}
+
+#[test]
+fn a_failed_test_with_a_refused_command_is_still_a_failed_test() {
+    let (mut t, id) = one_built("refused-fail");
+    let j = t.p(id).work_job.clone().unwrap();
+    t.app.projects.asked(j.qid, "Run a command".into(), "node work/check.js".into(), "Bash(node work/check.js)".into());
+    t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"The page is blank\"]}", None);
+    assert_eq!(t.p(id).work_job.as_ref().unwrap().kind, JobKind::Build(1));
+    assert!(t.open(id).iter().any(|a| matches!(a.kind, AskKind::Allow { .. })));
+}
+
+#[test]
+fn a_file_the_person_changed_during_a_test_isnt_blamed_on_the_tester() {
+    let (mut t, id) = one_built("not-me");
+    let j = t.p(id).work_job.clone().unwrap();
+    // the tester only looked, in the browser; the file changed meanwhile
+    t.app.projects.did(j.qid, "a".into(), "mcp__browser__browser_navigate".into(), "http://localhost".into());
+    t.app.projects.got(j.qid, "a", false, "blank".into());
+    t.writes(id, &[("work/index.html", "the person's own words")]);
+    t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"The page is blank\"]}", None);
+    let x = t.p(id).item(1).unwrap();
+    assert_eq!((x.tries, x.voids), (1, 0), "{:?}", x.problems);
+    assert!(!t.p(id).talk.iter().any(|l| l.text.contains("the tester changed the work")));
+}
+
+#[test]
+fn a_file_the_person_was_asked_to_delete_isnt_blamed_on_the_tester() {
+    let mut t = team("asked-delete");
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    t.app.approve_project(id).unwrap();
+    t.app.tick_projects();
+    let j = t.p(id).work_job.clone().unwrap();
+    t.writes(id, &[("work/index.html", "one"), ("work/old.js", "x")]);
+    t.end(&j, "{\"done\": true, \"made\": \"the page\", \"needs_person\": [{\"title\": \"Delete the old file\", \"why\": \"I can't.\", \"steps\": [\"Delete work/old.js\"]}]}", None);
+    let j = t.p(id).work_job.clone().unwrap();
+    assert_eq!(j.kind, JobKind::Test(1));
+    t.app.projects.did(j.qid, "a".into(), "Bash".into(), "node t.js".into());
+    t.app.projects.got(j.qid, "a", false, "blank".into());
+    t.writes(id, &[("work/old.js", "")]);
+    t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"The page is blank\"]}", None);
+    assert_eq!(t.p(id).item(1).unwrap().tries, 1, "{:?}", t.p(id).item(1).unwrap().problems);
+}
+
+#[test]
+fn whatever_the_mix_a_line_that_goes_round_too_often_stops_and_says_what_it_cost() {
+    let (mut t, id) = one_built("rounds");
+    // broken off, proving nothing, asking and failing, by turns, with every
+    // ask answered: none of them alone reaches its own limit
+    let (mut steps, mut tests) = (1, 0);
+    let stuck = loop {
+        if let Some(a) = t.open(id).into_iter().find(|a| a.kind == AskKind::Stuck) {
+            break a;
+        }
+        assert!(steps < 40, "it never stopped");
+        steps += 1;
+        // the counters that used to be reset along the way
+        if let Some(x) = t.app.projects.get_mut(id).unwrap().item_mut(1) {
+            (x.tries, x.errors, x.voids) = (0, 0, 0);
+        }
+        let Some(j) = t.p(id).work_job.clone() else {
+            let a = t.open(id)[0].id;
+            t.app.answer_ask(id, a, Reply::Done, "").unwrap();
+            t.app.tick_projects();
+            continue;
+        };
+        tests += matches!(j.kind, JobKind::Test(_)) as i32;
+        match (&j.kind, tests % 4) {
+            (JobKind::Build(1), _) => t.builds(id, 1, &[("work/index.html", &format!("v{steps}"))]),
+            (_, 0) => t.end(&j, "", Some("the connection dropped")),
+            (_, 1) => t.end(&j, "It works great!", None),
+            (_, 2) => t.end(&j, &format!("{{\"result\": \"needs_person\", {WANTS}}}"), None),
+            _ => t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"The page is blank\"]}", None),
+        }
+        t.app.projects.get_mut(id).unwrap().not_before = 0;
+        t.app.tick_projects();
+    };
+    assert!(stuck.why.contains("What was tried") && stuck.why.contains("The page is blank") && stuck.why.contains('$'), "{}", stuck.why);
+    assert!(t.p(id).work_job.is_none(), "nothing more is spent");
+    // only their own "try again" gives it a new start
+    t.app.answer_ask(id, stuck.id, Reply::TryAgain, "").unwrap();
+    t.app.tick_projects();
+    assert!(t.p(id).work_job.is_some());
+}
+
+#[test]
+fn a_tick_lost_again_and_again_comes_to_the_person() {
+    let (mut t, id) = one_built("lost");
+    t.tests_ok(id, 1);
+    t.builds(id, 2, &[("work/mugs.js", "8")]);
+    t.tests_ok(id, 2);
+    let page = t.p(id).folder.join("work/index.html");
+    let mut tests = 0;
+    while !t.open(id).iter().any(|a| a.kind == AskKind::Stuck) {
+        assert!(tests < 20, "it never stopped");
+        tests += 1;
+        // something keeps writing the file while the full run goes
+        std::fs::write(&page, format!("v{tests}")).unwrap();
+        t.app.recheck(0, None);
+        let j = t.p(id).work_job.clone().unwrap();
+        if matches!(j.kind, JobKind::Test(3)) {
+            t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"Line 1 isn't proven\"], \"broken\": []}", None);
+            // the line itself never fails; keep the full run out of it
+            for a in t.open(id).into_iter().filter(|a| a.items != [1]) {
+                t.app.answer_ask(id, a.id, Reply::Done, "").unwrap();
+            }
+            let x = t.app.projects.get_mut(id).unwrap().item_mut(3).unwrap();
+            (x.st, x.tries) = (St::Todo, 0);
+            if let Some(j) = t.p(id).work_job.clone().filter(|j| j.kind == JobKind::Build(3)) {
+                t.app.projects.get_mut(id).unwrap().work_job = None;
+                t.app.flow_jobs.remove(&j.qid);
+            }
+            t.app.tick_projects();
+        }
+        if t.p(id).work_job.as_ref().is_some_and(|j| j.kind == JobKind::Test(1)) {
+            t.tests_ok(id, 1);
+        }
+    }
+    assert!(t.open(id).iter().any(|a| a.kind == AskKind::Stuck && a.items == [1] && a.why.contains("lost its tick")), "{:?}", t.open(id));
+}
+
+#[test]
+fn what_the_chief_sends_back_is_worked_on_at_once() {
+    let (mut t, id) = one_built("chief-fix");
+    assert_eq!(t.p(id).work_job.as_ref().unwrap().kind, JobKind::Test(1));
+    t.app.project_say(id, "The page is blank on my phone, please have it fixed");
+    t.app.tick_projects();
+    let said = {
+        let j = t.p(id).chief_job.clone().unwrap();
+        t.app.agent_by_id(j.agent).unwrap().prompts[&j.qid].clone()
+    };
+    assert!(said.contains("\"fix\""), "the chief knows how to send work back");
+    t.chief_says(id, "{\"reply\": \"It goes back now.\", \"change\": null, \"fix\": [{\"n\": 1, \"what\": \"Blank on a phone\"}]}");
+    let j = t.p(id).work_job.clone().expect("work starts");
+    assert_eq!(j.kind, JobKind::Build(1));
+    assert!(t.app.agent_by_id(j.agent).unwrap().prompts[&j.qid].contains("Blank on a phone"));
+    assert!(t.p(id).talk.iter().any(|l| l.text.contains("goes back to")), "and the talk says so");
+}
+
+#[test]
+fn the_chief_says_so_when_nothing_starts() {
+    let (mut t, id) = one_built("chief-over");
+    t.app.wrap_up_project(id);
+    t.chief_says(id, "{\"have\": \"A page.\"}");
+    assert_eq!(t.p(id).state, State::Finished);
+    // a line that was proven, in a project that's over
+    t.app.projects.get_mut(id).unwrap().item_mut(1).unwrap().st = St::Proven;
+    t.app.project_say(id, "The page is blank");
+    t.app.tick_projects();
+    t.chief_says(id, "{\"reply\": \"Kit will fix it.\", \"fix\": [{\"n\": 1, \"what\": \"Blank\"}]}");
+    assert!(t.p(id).work_job.is_none());
+    assert!(t.p(id).talk.iter().any(|l| l.text.contains("Nothing has started")), "{:?}", t.p(id).talk);
+}
+
+#[test]
+fn a_changed_line_starts_its_counts_over_and_an_answered_ask_does_not() {
+    let (mut t, id) = one_built("counts");
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, &format!("{{\"result\": \"needs_person\", {WANTS}}}"), None);
+    let a = t.open(id)[0].id;
+    t.app.answer_ask(id, a, Reply::Done, "").unwrap();
+    assert_eq!(t.p(id).item(1).unwrap().rounds, 2, "a build and a test");
+    let p = t.app.projects.get_mut(id).unwrap();
+    p.apply(&Change { edit: vec![(1, "The page opens fast".into(), String::new())], ..Default::default() });
+    let x = p.item(1).unwrap();
+    assert_eq!((x.rounds, x.voids, x.tried.len()), (0, 0, 0));
+}
+
+#[test]
+fn a_fix_in_the_persons_own_folder_is_tested_though_the_copy_shows_nothing() {
+    let (mut t, id) = one_built("own-folder");
+    let from = t.dir.join("theirs");
+    std::fs::create_dir_all(&from).unwrap();
+    t.app.projects.get_mut(id).unwrap().inputs.push(Input { name: "theirs".into(), kind: InputKind::Folder, from: from.to_string_lossy().into(), copy: String::new(), about: String::new(), used_for: String::new(), may_change: true, before: String::new() });
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, "{\"result\": \"not_working\", \"problems\": [\"The page is blank\"]}", None);
+    let j = t.p(id).work_job.clone().unwrap();
+    t.end(&j, "{\"done\": true, \"made\": \"mended it in your folder\"}", None);
+    assert_eq!(t.p(id).work_job.as_ref().unwrap().kind, JobKind::Test(1));
 }

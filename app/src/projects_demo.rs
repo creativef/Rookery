@@ -121,8 +121,8 @@ fn under_way(app: &mut App, ids: &[u64], id: u64) -> Project {
     p.item_mut(8).unwrap().by = vec![ids[3]];
     p.work_job = Some(Job { qid: 77, agent: ids[4], kind: JobKind::Test(8), at: now - 95, steps: vec![Step { what: "Ran".into(), detail: "node proof/send-orders.js".into(), done: true, ..Default::default() }], refused: Vec::new(), runs: Vec::new(), grants: Vec::new(), heard: 0 });
     p.asks = vec![
-        Ask { id: 501, kind: AskKind::Do, title: "Open an account with a payment company".into(), why: "Card payments need an account only you can sign for.".into(), steps: steps(), minutes: 6, items: vec![6], hold: false, at: now - 2400, agent: ids[1], answer: None },
-        Ask { id: 502, kind: AskKind::Judge, title: "Does the page feel like your brand?".into(), why: "Kit used the green from your brand guide and your own words from the mug descriptions.".into(), steps: Vec::new(), minutes: 0, items: vec![11], hold: false, at: now - 900, agent: ids[2], answer: None },
+        Ask { id: 501, kind: AskKind::Do, title: "Open an account with a payment company".into(), why: "Card payments need an account only you can sign for.".into(), steps: steps(), minutes: 6, items: vec![6], hold: false, at: now - 2400, agent: ids[1], answer: None, beside: false },
+        Ask { id: 502, kind: AskKind::Judge, title: "Does the page feel like your brand?".into(), why: "Kit used the green from your brand guide and your own words from the mug descriptions.".into(), steps: Vec::new(), minutes: 0, items: vec![11], hold: false, at: now - 900, agent: ids[2], answer: None, beside: false },
     ];
     p.item_mut(11).unwrap().st = St::Built;
     p.used = vec![Used { agent: ids[0], usd: 1.32, tokens: 0 }, Used { agent: ids[1], usd: 4.08, tokens: 0 }, Used { agent: ids[2], usd: 1.44, tokens: 0 }, Used { agent: ids[3], usd: 0.86, tokens: 0 }, Used { agent: ids[4], usd: 1.70, tokens: 0 }];
@@ -257,7 +257,7 @@ pub fn view(app: &mut App, v: &str) {
         x if x.starts_with("project-finished") => done(app, &ids, 701),
         _ => under_way(app, &ids, 701),
     };
-    let ask = |kind: AskKind, title: &str, why: &str, items: Vec<u32>| Ask { id: 503, kind, title: title.into(), why: why.into(), steps: Vec::new(), minutes: 0, items, hold: false, at: now - 60, agent: ids[1], answer: None };
+    let ask = |kind: AskKind, title: &str, why: &str, items: Vec<u32>| Ask { id: 503, kind, title: title.into(), why: why.into(), steps: Vec::new(), minutes: 0, items, hold: false, at: now - 60, agent: ids[1], answer: None, beside: false };
     match v {
         "projects" => {
             p = under_way(app, &ids, 701);
@@ -359,7 +359,7 @@ pub fn view(app: &mut App, v: &str) {
             x.tries = 3;
             x.problems = vec!["The second email took 4 minutes.".into()];
             p.work_job = None;
-            p.asks = vec![ask(AskKind::Stuck, "The order email isn't working after three tries", "Quill made it send at once, but the mail service still holds some back. The last test: the second email took 4 minutes.", vec![8])];
+            p.asks = vec![ask(AskKind::Stuck, "Stuck on: Every order sends an email within a minute", "It has had 10 steps and isn't proven, so I've stopped it.\n\nWhat was tried, the newest last:\n- Quill worked on it: the email goes out when the order is saved.\n- Tansy tested it: the second email took 4 minutes.\n- Quill worked on it: made it send at once.\n- Tansy tested it: the mail service still holds some back.\n\nThis line has cost $1.20 so far.", vec![8])];
         }
         "project-change" => {
             p.asks.clear();

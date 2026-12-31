@@ -30,6 +30,11 @@ pub const TEAM_MAX: usize = 6;
 pub const ITEMS_MAX: usize = 24;
 /// Failed tests of one line before it comes to the person.
 pub const TRIES: u8 = 3;
+/// Steps on one line without a tick, for whatever mix of reasons, before it
+/// stops and comes to the person.
+pub const ROUNDS: u8 = 10;
+/// How often a line may lose its tick before it comes to the person.
+pub const LOST: u8 = 5;
 /// How an error starts when a run was going in circles.
 pub const CIRCLES: &str = "It was going in circles. ";
 
@@ -250,6 +255,35 @@ pub struct Item {
     /// The person chose to go on without the skill it asked for.
     #[serde(default)]
     pub without: bool,
+    /// Its last test failed, and nothing has changed since.
+    #[serde(default)]
+    pub failed: bool,
+    /// Steps since it was last proven, whatever came of them. Only a tick, a
+    /// changed line or the person's "Try again" starts it over.
+    #[serde(default)]
+    pub rounds: u8,
+    /// Times it lost its tick since the person last had a say.
+    #[serde(default)]
+    pub lost: u8,
+    /// What those steps came to, the newest last.
+    #[serde(default)]
+    pub tried: Vec<String>,
+    /// What all its steps have cost.
+    #[serde(default)]
+    pub usd: f64,
+}
+
+impl Item {
+    /// A new start: every count of what went wrong is back to nothing.
+    pub fn afresh(&mut self) {
+        self.tries = 0;
+        self.errors = 0;
+        self.voids = 0;
+        self.rounds = 0;
+        self.lost = 0;
+        self.failed = false;
+        self.tried.clear();
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -345,6 +379,9 @@ pub struct Ask {
     pub agent: u64,
     /// How it was answered (None: still open).
     pub answer: Option<String>,
+    /// The line it's about goes on meanwhile.
+    #[serde(default)]
+    pub beside: bool,
 }
 
 /// A skill nobody on the project has, with an agent drafted for it. It's only
@@ -608,7 +645,7 @@ impl Project {
     }
     /// An open question holds this line up itself.
     pub fn asked_about(&self, n: u32) -> bool {
-        self.open_asks().any(|a| a.items.contains(&n)) || (self.state.started() && self.hires.iter().any(|h| h.items.contains(&n)))
+        self.open_asks().any(|a| !a.beside && a.items.contains(&n)) || (self.state.started() && self.hires.iter().any(|h| h.items.contains(&n)))
     }
 
     pub fn member(&self, agent: u64) -> Option<&Member> {
@@ -892,7 +929,7 @@ impl Project {
                 if !test.trim().is_empty() {
                     i.test = test.clone();
                 }
-                i.tries = 0;
+                i.afresh();
                 i.problems = vec![format!("The person changed this line. It now has to be true that: {text}")];
                 // something is there already: change it rather than start over
                 i.st = if matches!(i.st, St::Todo) { St::Todo } else { St::Fix };
@@ -1134,6 +1171,24 @@ pub fn used_it(s: &Step) -> bool {
     // the browser, or another tool that acts; never a plain read or search,
     // and never Rookery's own notes
     s.what.starts_with("mcp__") && !s.what.starts_with("mcp__rookery__")
+}
+
+/// Whether the tester itself could have changed this file: it wrote it, or it
+/// ran something that may have. A file the person was asked to change is
+/// theirs, unless the tester wrote it by name.
+pub fn tester_did(p: &Project, steps: &[Step], file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let looks = |s: &Step| matches!(s.what.as_str(), "Read" | "Grep" | "Glob" | "LS") || s.what.starts_with("mcp__");
+    if steps.iter().any(|s| !s.failed && !is_command(s) && !looks(s) && s.detail.contains(name)) {
+        return true;
+    }
+    let theirs = p.asks.iter().any(|a| a.kind == AskKind::Do && (a.title.contains(name) || a.why.contains(name) || a.steps.iter().any(|s| s.contains(name))));
+    !theirs && steps.iter().any(|s| !s.failed && is_command(s))
+}
+
+/// A refused action worth a question: not one that only looks round.
+pub fn matters(r: &(String, String, String)) -> bool {
+    !r.2.is_empty() && (!r.2.starts_with("Bash") || used_it(&Step { what: "Bash".into(), detail: r.1.clone(), ..Default::default() }))
 }
 
 /// The step only printed words the agent wrote itself.

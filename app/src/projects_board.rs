@@ -925,7 +925,9 @@ fn ask_card(ui: &mut Ui, app: &mut App, st: &mut Page, p: &Project, a: &Ask, fir
         say(ui, strong(&a.title, 18.0, CREAM()));
         let mut why = a.why.trim().to_string();
         let waits = p.behind(&a.items);
-        if a.kind == AskKind::Do && !a.items.is_empty() && waits > 0 {
+        if a.beside {
+            why.push_str(" The work goes on meanwhile.");
+        } else if a.kind == AskKind::Do && !a.items.is_empty() && waits > 0 {
             why.push_str(&format!(" It's holding up {waits} of the {}.", p.counted()));
         }
         if !why.is_empty() {
