@@ -1321,6 +1321,8 @@ fn everyone_is_told_what_they_can_reach() {
     let line = |id: u64| said.lines().find(|l| l.contains(&t.h(id))).unwrap().to_string();
     assert!(line(t.test).contains("has a browser") && line(t.build).contains("no browser"), "{said}");
     assert!(said.contains("can't do here"), "and what nobody can test");
+    assert!(said.contains("a browser of its own"), "and the way round it, once commands are allowed");
+    assert!(said.contains("more than fits on one screen"), "a small sample hides what a real one has");
     let (b, te) = (t.h(t.build), t.h(t.test));
     t.chief_says(id, &format!("{{\"items\": [{{\"text\": \"The page opens\", \"builder\": \"{b}\", \"tester\": \"{te}\"}}], \"team\": [{{\"agent\": \"{b}\", \"builds\": true}}, {{\"agent\": \"{te}\", \"tests\": true}}]}}"));
     t.app.approve_project(id).unwrap();
