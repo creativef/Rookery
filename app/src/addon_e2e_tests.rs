@@ -152,6 +152,7 @@ fn codex_really_gets_the_agents_connectors_and_browser() {
         token: "test-only".into(),
         browser: Some(crate::engines::browser::BrowserServer { command: py.clone(), args: vec![stub.display().to_string(), browser_mark.display().to_string()] }),
         connectors: vec![crate::connectors::ConnServer { id: 7, command: py.clone(), args: vec![stub.display().to_string(), conn_mark.display().to_string()] }],
+        files: false,
     };
     // exactly what Rookery runs, at Ask first, plus the fake model
     let mut spec = crate::engines::codex::spec("Use your tools, then say done.", crate::model::Permission::Ask, None, &[], dir.join("work"));

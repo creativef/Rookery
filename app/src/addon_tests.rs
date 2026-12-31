@@ -840,7 +840,7 @@ fn the_engines_start_add_ons_through_rookery_with_no_secret_in_sight() {
     let exe = std::path::Path::new("/Applications/Rookery.app/Contents/MacOS/rookery");
     let servers = app.connector_servers(a, exe);
     assert_eq!(servers[0].args, vec!["--connector-proxy", "9301", "--", "@mail"]);
-    let mut b = crate::bridge::ToolBridge { exe: exe.to_path_buf(), socket: "/tmp/s".into(), token: "t".into(), browser: None, connectors: servers };
+    let mut b = crate::bridge::ToolBridge { exe: exe.to_path_buf(), socket: "/tmp/s".into(), token: "t".into(), browser: None, connectors: servers, files: false };
     let claude = b.claude_config();
     let codex = b.codex_overrides().join(" ");
     for s in [&claude, &codex] {

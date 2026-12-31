@@ -14,6 +14,8 @@ pub enum EngineEvent {
     Text(String),
     Tool { name: String, detail: String },
     ToolResult { failed: bool, text: String },
+    Did { id: String, what: String, detail: String },
+    Got { id: String, failed: bool, text: String },
     LimitResets(i64),
     Denied(String),
     NeedsApproval { action: String, detail: String, grant: String },
@@ -52,6 +54,13 @@ pub struct Spend {
 pub const USED_SKILL: &str = "Used skill";
 pub fn skill_read_by(_command: &str) -> Option<String> {
     None
+}
+pub const PROOF_OUT: usize = 12_000;
+pub fn both_ends(_t: &str, _n: usize) -> String {
+    String::new()
+}
+pub fn call_detail(_input: &serde_json::Value) -> String {
+    String::new()
 }
 pub fn tool_detail(_input: &serde_json::Value) -> String {
     String::new()

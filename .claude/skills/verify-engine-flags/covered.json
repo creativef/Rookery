@@ -11,12 +11,15 @@
  "engines/codex.rs: pub fn args(": "d61a9b2e5bf4fdc0",
  "engines/codex.rs: pub fn spec(": "5bf16e42b200b3af",
  "engines/codex.rs: pub fn add_bridge(": "50049795bbd7adb6",
+ "engines/codex_off.rs: pub fn close(": "4513564a1a86518d",
+ "engines/codex_off.rs: pub fn own_settings(": "af4b3b821742178b",
+ "engines/codex_off.rs: const SWITCHES": "c9f3ea611437b627",
  "engines/mod.rs: pub fn start(": "b95ad7f319919ee4",
  "bridge.rs: pub fn claude_rules(": "071d57382bc0b7e1",
  "bridge.rs: pub fn claude_config(": "4184958ddb96bb1f",
- "bridge.rs: pub fn codex_overrides(": "b1486f783786a214",
+ "bridge.rs: pub fn codex_overrides(": "b2b89947917c3e4e",
  "model/types.rs: pub enum Permission": "a81af9e5eb260f7b",
  "model/types.rs: pub fn chosen_model(": "4b3f79d8191963c6",
- "model/engine_run.rs: pub(crate) fn start_next_run(": "3aafc1d44a5d9e48",
+ "model/engine_run.rs: pub(crate) fn start_next_run(": "d9a503ca89929e01",
  "memory.rs: pub(crate) fn review_spec(": "d6adcfc36bf1c790"
 }

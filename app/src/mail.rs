@@ -251,7 +251,7 @@ impl App {
         let exe = std::env::var("RR_EXE").ok().filter(|_| cfg!(test)).map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok())?;
         let browser = self.browser_start_run(agent_id, &exe);
         let connectors = self.connector_servers(agent_id, &exe);
-        Some(crate::bridge::ToolBridge { exe, socket, token, browser, connectors })
+        Some(crate::bridge::ToolBridge { exe, socket, token, browser, connectors, files: self.file_roots(agent_id).is_some() })
     }
 
     /// Answer the tool calls agents made since the last frame.
@@ -267,6 +267,20 @@ impl App {
             };
             // The browser's own calls, and ones that wait for the person.
             let Some(call) = self.browser_call(id, call) else { continue };
+            // off this thread: a search through a big folder takes a while
+            if crate::project_read::TOOLS.contains(&call.tool.as_str()) {
+                match self.file_roots(id) {
+                    Some(roots) => drop(std::thread::spawn(move || {
+                        let answer = crate::project_read::run(&roots, &call.tool, &call.args);
+                        call.answer(answer);
+                    })),
+                    None => {
+                        let no = format!("{} isn't for this run.", call.tool);
+                        call.answer(Err(no));
+                    }
+                }
+                continue;
+            }
             let answer = self.handle_tool(id, &call.tool, &call.args);
             call.answer(answer);
         }

@@ -73,7 +73,7 @@ impl App {
     }
 
     pub fn engines_busy(&self) -> bool {
-        !self.runs.is_empty() || !self.auth_checks.is_empty() || self.login.is_some() || !self.addon_jobs.is_empty()
+        !self.runs.is_empty() || self.tool_tries.codex.looking() || !self.auth_checks.is_empty() || self.login.is_some() || !self.addon_jobs.is_empty()
     }
 
 }
@@ -119,6 +119,21 @@ impl App {
         // a new job starts on the agent's own model (or a backup, after a limit)
         if let Some(qid) = self.agents[i].queue.iter().find(|q| q.state == QueueState::Running).map(|q| q.id) {
             self.backup_for_job(i, qid);
+            // where the person said no to commands, Codex starts only when
+            // Rookery has seen that it can't run any
+            match self.codex_held(i, qid) {
+                Some(Ok(())) => {}
+                Some(Err(why)) => {
+                    self.runs.insert(agent_id, (crate::engines::Run::refused(crate::engines::codex_off::refusal(&why)), 0));
+                    return;
+                }
+                None => {
+                    if let Some(q) = self.agents[i].queue.iter_mut().find(|q| q.id == qid) {
+                        q.state = QueueState::Waiting;
+                    }
+                    return;
+                }
+            }
         }
         let bridge = if self.agents[i].provider.is_real() { self.tool_bridge(agent_id) } else { None };
         let brief = self.brief(agent_id, bridge.is_some());
@@ -167,6 +182,10 @@ impl App {
             Some(cid) => a.room_sessions.get(&cid).cloned(),
             None => a.engine_session.clone(),
         };
+        let codex_off = a.provider == Provider::Codex && for_project.as_ref().is_some_and(|p| p.no_commands);
+        if codex_off {
+            prompt = format!("{}\n\n{prompt}", crate::project_read::how(for_project.as_ref().is_some_and(|p| p.reads_only)));
+        }
         if a.provider == Provider::Codex {
             // Codex has no system-prompt flag: the brief goes in front of the
             // first message of a conversation, and again whenever it changes.
@@ -291,6 +310,16 @@ impl App {
                 _ => return,
             };
         let mut spec = spec;
+        if codex_off {
+            let ready = if bridge.is_none() { Err("Its way of reading files couldn't be opened.".to_string()) } else { crate::engines::codex_off::close(&mut spec) };
+            if let Err(why) = ready {
+                self.runs.insert(agent_id, (crate::engines::Run::refused(crate::engines::codex_off::refusal(&why)), 0));
+                return;
+            }
+        }
+        if let Some(p) = self.tool_tries.codex.program.as_ref().filter(|_| a.provider == Provider::Codex) {
+            spec.program = p.clone();
+        }
         if let Some(p) = &for_project {
             crate::projects::reach(&mut spec, a.provider == Provider::Codex, &p.dirs);
         }

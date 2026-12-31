@@ -10,6 +10,7 @@ pub mod auth;
 pub mod browser;
 pub mod claude;
 pub mod codex;
+pub mod codex_off;
 pub mod keys;
 
 use std::io::{BufRead, BufReader};
@@ -122,6 +123,12 @@ pub struct Run {
 }
 
 impl Run {
+    /// A run that never started, and says why.
+    pub fn refused(why: String) -> Run {
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(EngineEvent::Error(why));
+        Run { rx, child: Arc::new(Mutex::new(None)), finished: false }
+    }
     /// A run that replays fixed events (tests only): no process.
     #[cfg(test)]
     pub fn scripted(events: Vec<EngineEvent>) -> Run {

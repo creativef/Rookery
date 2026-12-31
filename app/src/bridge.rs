@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 pub const SERVER_NAME: &str = "rookery";
 pub const ENV_SOCKET: &str = "ROOKERY_BRIDGE";
 pub const ENV_TOKEN: &str = "ROOKERY_AGENT_TOKEN";
+/// Set for a run that reads files through Rookery (see project_read.rs).
+pub const ENV_FILES: &str = "ROOKERY_FILES";
 /// How long a tool call may wait for the app.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the person has to sign in for an agent.
@@ -49,6 +51,8 @@ pub struct ToolBridge {
     pub browser: Option<crate::engines::browser::BrowserServer>,
     /// Connectors on for this run, each behind Rookery's pass-through.
     pub connectors: Vec<crate::connectors::ConnServer>,
+    /// Also the tools that list, read and search files.
+    pub files: bool,
 }
 
 impl ToolBridge {
@@ -103,9 +107,10 @@ impl ToolBridge {
             format!("mcp_servers.{SERVER_NAME}.command={}", q(&self.exe.display().to_string())),
             format!("mcp_servers.{SERVER_NAME}.args=[\"--mcp-bridge\"]"),
             format!(
-                "mcp_servers.{SERVER_NAME}.env={{{ENV_SOCKET}={},{ENV_TOKEN}={}}}",
+                "mcp_servers.{SERVER_NAME}.env={{{ENV_SOCKET}={},{ENV_TOKEN}={}{}}}",
                 q(&self.socket.display().to_string()),
-                q(&self.token)
+                q(&self.token),
+                if self.files { format!(",{ENV_FILES}=\"1\"") } else { String::new() }
             ),
             // Rookery's own tools never need a prompt that nobody can answer.
             format!("mcp_servers.{SERVER_NAME}.default_tools_approval_mode=\"approve\""),
@@ -376,6 +381,7 @@ fn serve(conn: UnixStream, tx: Sender<Call>) {
 pub fn run_mcp_server() {
     let socket = std::env::var(ENV_SOCKET).unwrap_or_default();
     let token = std::env::var(ENV_TOKEN).unwrap_or_default();
+    let files = std::env::var(ENV_FILES).is_ok();
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -385,7 +391,7 @@ pub fn run_mcp_server() {
         }
         // Only Rookery's listed tools: the browser pass-through's own calls
         // can't be made from here.
-        if let Some(resp) = handle_rpc(&line, |tool, args| {
+        if let Some(resp) = handle_rpc_with(&line, files, |tool, args| {
             if INTERNAL_TOOLS.contains(&tool) {
                 return Err(format!("There's no tool called {tool}."));
             }
@@ -398,7 +404,13 @@ pub fn run_mcp_server() {
 }
 
 /// Answer one JSON-RPC message. Notifications (no id) get no answer.
+#[cfg(test)]
 pub fn handle_rpc(line: &str, call: impl Fn(&str, &Value) -> Result<String, String>) -> Option<Value> {
+    handle_rpc_with(line, false, call)
+}
+
+/// The same, with the tools for files in the list when `files` is on.
+pub fn handle_rpc_with(line: &str, files: bool, call: impl Fn(&str, &Value) -> Result<String, String>) -> Option<Value> {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => return Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
@@ -419,7 +431,13 @@ pub fn handle_rpc(line: &str, call: impl Fn(&str, &Value) -> Result<String, Stri
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tool_list()}),
+        "tools/list" => {
+            let mut tools = tool_list();
+            if let Some(list) = tools.as_array_mut().filter(|_| files) {
+                list.extend(crate::project_read::tools());
+            }
+            json!({"tools": tools})
+        }
         "tools/call" => {
             let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
             let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
@@ -522,7 +540,7 @@ mod tests {
 
     #[test]
     fn engine_configs_carry_the_token_and_socket() {
-        let mut b = ToolBridge { exe: "/Applications/Rookery".into(), socket: "/tmp/r/b.sock".into(), token: "abc".into(), browser: None, connectors: Vec::new() };
+        let mut b = ToolBridge { exe: "/Applications/Rookery".into(), socket: "/tmp/r/b.sock".into(), token: "abc".into(), browser: None, connectors: Vec::new(), files: false };
         let c: Value = serde_json::from_str(&b.claude_config()).unwrap();
         assert_eq!(c["mcpServers"]["rookery"]["env"]["ROOKERY_AGENT_TOKEN"], "abc");
         assert_eq!(c["mcpServers"]["rookery"]["args"][0], "--mcp-bridge");

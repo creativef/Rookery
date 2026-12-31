@@ -123,6 +123,19 @@ pub struct Parser {
     proof: bool,
 }
 
+/// What a call to an add-on is called. Rookery's tools for reading files go
+/// by the names Claude Code has for the same, so a project's record treats
+/// them alike.
+fn tool_name(server: &str, tool: &str) -> String {
+    match (server == crate::bridge::SERVER_NAME, tool) {
+        (true, "read_file") => "Read".into(),
+        (true, "list_files") => "LS".into(),
+        (true, "search_files") => "Grep".into(),
+        _ if server.is_empty() => tool.to_string(),
+        _ => format!("mcp__{server}__{tool}"),
+    }
+}
+
 /// One finished item as a project records it: the call and what came back.
 fn proof_of(item: &Value) -> Vec<EngineEvent> {
     let s = |k: &str| item.get(k).and_then(Value::as_str).unwrap_or("");
@@ -137,7 +150,12 @@ fn proof_of(item: &Value) -> Vec<EngineEvent> {
                 None => Value::Null,
             };
             let error = item.get("error").filter(|e| !e.is_null()).map(|e| e.get("message").and_then(Value::as_str).unwrap_or("failed").to_string());
-            (format!("mcp__{}__{}", s("server"), s("tool")), super::call_detail(&args), bad || error.is_some(), error.unwrap_or_else(|| item.get("result").map(|r| r.to_string()).unwrap_or_default()))
+            // as the tool gave it, so words quoted from it are found
+            let text = error.clone().unwrap_or_else(|| match item.pointer("/result/content").and_then(Value::as_array) {
+                Some(c) if c.iter().any(|p| p.get("text").is_some()) => c.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+                _ => item.get("result").map(|r| r.to_string()).unwrap_or_default(),
+            });
+            (tool_name(s("server"), s("tool")), super::call_detail(&args), bad || error.is_some(), text)
         }
         "file_change" => {
             let paths: Vec<&str> = item.get("changes").and_then(Value::as_array).map(|c| c.iter().filter_map(|c| c.get("path").and_then(Value::as_str)).collect()).unwrap_or_default();
@@ -222,7 +240,7 @@ impl LineParser for Parser {
                         return out;
                     }
                     out.push(EngineEvent::Tool {
-                        name: if server.is_empty() { tool.to_string() } else { format!("mcp__{server}__{tool}") },
+                        name: tool_name(server, tool),
                         detail: super::tool_detail(&args),
                     });
                 }

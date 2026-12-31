@@ -1153,6 +1153,8 @@ pub struct RunFor {
     /// Other folders the person said the team may change.
     pub dirs: Vec<PathBuf>,
     pub reads_only: bool,
+    /// The person said no to commands here.
+    pub no_commands: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -1213,6 +1215,7 @@ impl Store {
             grants: j.grants.clone(),
             dirs: p.inputs.iter().filter(|i| i.may_change && i.kind == InputKind::Folder).map(|i| PathBuf::from(&i.from)).collect(),
             reads_only,
+            no_commands: p.no_commands(),
         })
     }
 
@@ -1250,6 +1253,9 @@ impl Store {
 }
 
 impl Project {
+    pub fn no_commands(&self) -> bool {
+        self.commands_said == Some(false) && !self.commands
+    }
     pub fn jobs(&self) -> impl Iterator<Item = &Job> {
         self.chief_job.iter().chain(self.work_job.iter()).chain(self.try_job.iter())
     }

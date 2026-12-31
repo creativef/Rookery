@@ -1699,7 +1699,7 @@ pub(crate) fn commands_choice(ui: &mut Ui, app: &mut App, p: &Project) {
     let codex: Vec<String> = p.team.iter().filter(|m| app.agent_by_id(m.agent).is_some_and(|a| a.provider == crate::providers::Provider::Codex)).map(|m| app.name_of(m.agent)).collect();
     if !codex.is_empty() {
         ui.add_space(4.0);
-        small(ui, &format!("{} on Codex, which can run commands even after a No, though only inside this folder and with no internet. After a No they're told not to.", if codex.len() == 1 { format!("{} runs", codex[0]) } else { format!("{} run", crate::mail::names_list(&codex)) }));
+        small(ui, &format!("{} on Codex. After a No, Rookery switches off Codex's own way to run commands, leaves out the add-ons in your Codex settings, and gives it Rookery's tools for reading files.", if codex.len() == 1 { format!("{} runs", codex[0]) } else { format!("{} run", crate::mail::names_list(&codex)) }));
     }
 }
 
