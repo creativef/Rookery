@@ -73,7 +73,7 @@ impl App {
     }
 
     pub fn engines_busy(&self) -> bool {
-        !self.runs.is_empty() || self.tool_tries.codex.looking() || !self.auth_checks.is_empty() || self.login.is_some() || !self.addon_jobs.is_empty()
+        !self.runs.is_empty() || self.tool_tries.off.looking() || !self.auth_checks.is_empty() || self.login.is_some() || !self.addon_jobs.is_empty()
     }
 
 }
@@ -119,12 +119,12 @@ impl App {
         // a new job starts on the agent's own model (or a backup, after a limit)
         if let Some(qid) = self.agents[i].queue.iter().find(|q| q.state == QueueState::Running).map(|q| q.id) {
             self.backup_for_job(i, qid);
-            // where the person said no to commands, Codex starts only when
+            // where the person said no to commands, an engine starts only when
             // Rookery has seen that it can't run any
-            match self.codex_held(i, qid) {
+            match self.held_to_no(i, qid) {
                 Some(Ok(())) => {}
                 Some(Err(why)) => {
-                    self.runs.insert(agent_id, (crate::engines::Run::refused(crate::engines::codex_off::refusal(&why)), 0));
+                    self.runs.insert(agent_id, (crate::engines::Run::refused(crate::engines::commands_off::refusal(self.agents[i].provider, &why)), 0));
                     return;
                 }
                 None => {
@@ -182,9 +182,9 @@ impl App {
             Some(cid) => a.room_sessions.get(&cid).cloned(),
             None => a.engine_session.clone(),
         };
-        let codex_off = a.provider == Provider::Codex && for_project.as_ref().is_some_and(|p| p.no_commands);
-        if codex_off {
-            prompt = format!("{}\n\n{prompt}", crate::project_read::how(for_project.as_ref().is_some_and(|p| p.reads_only)));
+        let off = for_project.as_ref().is_some_and(|p| p.no_commands);
+        if off {
+            prompt = format!("{}\n\n{prompt}", crate::project_read::how(a.provider == Provider::Codex, for_project.as_ref().is_some_and(|p| p.reads_only)));
         }
         if a.provider == Provider::Codex {
             // Codex has no system-prompt flag: the brief goes in front of the
@@ -310,14 +310,15 @@ impl App {
                 _ => return,
             };
         let mut spec = spec;
-        if codex_off {
-            let ready = if bridge.is_none() { Err("Its way of reading files couldn't be opened.".to_string()) } else { crate::engines::codex_off::close(&mut spec) };
+        if off {
+            // Codex reads files through the bridge then
+            let ready = if bridge.is_none() && a.provider == Provider::Codex { Err("Its way of reading files couldn't be opened.".to_string()) } else { crate::engines::commands_off::close(&mut spec, a.provider) };
             if let Err(why) = ready {
-                self.runs.insert(agent_id, (crate::engines::Run::refused(crate::engines::codex_off::refusal(&why)), 0));
+                self.runs.insert(agent_id, (crate::engines::Run::refused(crate::engines::commands_off::refusal(a.provider, &why)), 0));
                 return;
             }
         }
-        if let Some(p) = self.tool_tries.codex.program.as_ref().filter(|_| a.provider == Provider::Codex) {
+        if let Some(p) = crate::engines::commands_off::Engine::of(a.provider).and_then(|e| self.tool_tries.off.program.get(&e)) {
             spec.program = p.clone();
         }
         if let Some(p) = &for_project {

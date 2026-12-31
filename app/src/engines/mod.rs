@@ -10,7 +10,7 @@ pub mod auth;
 pub mod browser;
 pub mod claude;
 pub mod codex;
-pub mod codex_off;
+pub mod commands_off;
 pub mod keys;
 
 use std::io::{BufRead, BufReader};

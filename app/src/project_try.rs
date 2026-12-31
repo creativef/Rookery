@@ -51,7 +51,7 @@ pub enum Need {
     Program(String),
     Browser,
     Page { url: String, signed_in: bool },
-    /// Codex, held to a no to commands.
+    /// Its engine, held to a no to commands.
     CommandsOff,
 }
 
@@ -63,7 +63,7 @@ impl Need {
             Need::Folder => "the project's folder".into(),
             Need::Program(p) => format!("the program {p}"),
             Need::Browser => "its own browser".into(),
-            Need::CommandsOff => "Codex with its commands off".into(),
+            Need::CommandsOff => "its commands switched off".into(),
             Need::Page { url, signed_in } => format!("{}{}", short(url), if *signed_in { ", signed in" } else { "" }),
         }
     }
@@ -421,7 +421,7 @@ pub struct Tries {
     closing: Vec<std::thread::JoinHandle<()>>,
     /// Tests: a stand-in browser server instead of the real one.
     pub server: Option<(PathBuf, Vec<String>)>,
-    pub codex: crate::engines::codex_off::Checks,
+    pub off: crate::engines::commands_off::Checks,
 }
 
 impl Drop for Tries {
@@ -496,10 +496,11 @@ impl App {
         let p = &self.projects.list[i];
         if p.no_commands() {
             let lines = |a: u64| p.items.iter().filter(|x| x.st != St::LeftOut && (x.builder == a || (x.tester == a && !x.judge))).map(|x| x.n).collect();
-            let mut on_codex: Vec<u64> = std::iter::once(p.chief).chain(p.team.iter().map(|m| m.agent)).filter(|a| self.agent_by_id(*a).is_some_and(|a| a.provider == crate::providers::Provider::Codex)).collect();
-            on_codex.dedup();
+            let mut who: Vec<u64> = std::iter::once(p.chief).chain(p.team.iter().map(|m| m.agent)).filter(|a| self.agent_by_id(*a).is_some_and(|a| a.provider.is_real())).collect();
+            let mut seen = std::collections::HashSet::new();
+            who.retain(|a| seen.insert(*a));
             // before its engine is tried, which already runs that way
-            want.splice(1..1, on_codex.into_iter().map(|a| (a, Need::CommandsOff, lines(a))));
+            want.splice(1..1, who.into_iter().map(|a| (a, Need::CommandsOff, lines(a))));
         }
         let p = &mut self.projects.list[i];
         let same = p.trials.len() == want.len() && p.trials.iter().zip(&want).all(|(t, w)| t.agent == w.0 && t.need == w.1);
@@ -610,13 +611,14 @@ impl App {
                     self.set_trying(i, t.id);
                 }
                 Need::CommandsOff => {
+                    let Some((provider, model)) = self.agent_by_id(t.agent).map(|a| (a.provider, a.model.clone())) else { continue };
+                    let name = crate::engines::commands_off::Engine::of(provider).map_or("its engine", |e| e.name());
+                    let looked = self.tool_tries.off.start(provider, &model);
                     let (tx, rx) = channel();
-                    let program = self.tool_tries.codex.program();
-                    let model = self.agent_by_id(t.agent).and_then(|a| crate::model::chosen_model(a.provider, &a.model));
                     std::thread::spawn(move || {
-                        let _ = tx.send(match crate::engines::codex_off::confirm(&program, model.as_deref()) {
-                            Ok(()) => (Found::Worked, "Rookery started Codex with its commands off, and it had no way to run one. It reads files with Rookery's tools instead.".to_string()),
-                            Err(why) => (Found::Failed, format!("You said no to commands, and Rookery can't make sure that Codex keeps to it. {why} It won't start here. Give its work to an agent on another engine, or allow commands.")),
+                        let _ = tx.send(match looked.recv().unwrap_or_else(|_| Err("The check broke off.".into())) {
+                            Ok(()) => (Found::Worked, format!("Rookery started {name} with its commands off, and it had no way to run one. It still reads, searches and edits files.")),
+                            Err(why) => (Found::Failed, format!("You said no to commands, and Rookery can't make sure that {name} keeps to it. {why} It won't start here. Give its work to an agent on another engine, or allow commands.")),
                         });
                     });
                     self.tool_tries.programs.push((id, t.id, rx));

@@ -24,6 +24,8 @@ pub(crate) fn team(tag: &str) -> Team {
     crate::changes::set_root(dir.join("snapshots"));
     let mut app = App::demo();
     app.show_placeholders = false;
+    // commands_off_tests look for themselves
+    app.tool_tries.off.says = Some(Ok(()));
     let mut ids = Vec::new();
     for (i, role) in [(0, "Chief of staff"), (1, "Builder"), (2, "Tester")] {
         let a = &mut app.agents[i];

@@ -331,6 +331,7 @@ fn commands_are_asked_about_once_with_the_plan_and_nothing_is_chosen_beforehand(
 fn a_no_to_commands_is_kept_and_comes_back_as_one_card_for_all_lines() {
     let (mut t, id) = commands_plan("cmd-no");
     t.app.choose_commands(id, false);
+    t.settled(id);
     t.app.approve_project(id).unwrap();
     t.app.tick_projects();
     let p = t.p(id);
@@ -380,6 +381,7 @@ fn leaving_out_or_a_hint_settles_every_line_on_the_card() {
     for (reply, words, want) in [(Reply::LeaveOut, "", St::LeftOut), (Reply::TryAgain, "Do it by hand", St::Todo)] {
         let (mut t, id) = commands_plan(&format!("cmd-{}", words.len()));
         t.app.choose_commands(id, false);
+        t.settled(id);
         t.app.approve_project(id).unwrap();
         t.app.tick_projects();
         let j = t.p(id).work_job.clone().unwrap();

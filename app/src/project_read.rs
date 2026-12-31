@@ -28,7 +28,10 @@ const SEARCH_TIME: Duration = Duration::from_secs(20);
 const PICTURES: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tiff"];
 
 /// What to tell a run that has no command tool.
-pub fn how(reads_only: bool) -> String {
+pub fn how(codex: bool, reads_only: bool) -> String {
+    if !codex {
+        return "In this project you have no way to run commands, because the person said no to them. Your tools for reading, searching and changing files work as always.".into();
+    }
     let change = if reads_only { "" } else { " Change files with apply_patch." };
     format!("In this project you have no way to run commands, because the person said no to them. Use Rookery's own tools to look round: list_files, read_file and search_files (from the rookery server; they work in the project's folder and in folders the person opened to the team).{change} Look at pictures with view_image.")
 }

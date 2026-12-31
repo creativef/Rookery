@@ -420,7 +420,9 @@ pub fn view(app: &mut App, v: &str) {
                 p.commands = false;
                 p.commands_said = Some(false);
                 app.agents.iter_mut().filter(|a| a.id == ids[1]).for_each(|a| a.provider = Provider::Codex);
-                p.trials.insert(1, Trial { id: 809, agent: ids[1], need: Need::CommandsOff, why: "Rookery started Codex with its commands off, and it had no way to run one. It reads files with Rookery's tools instead.".into(), items: vec![1, 3, 6], ..p.trials[0].clone() });
+                let off = |k: usize, name: &str, items: &[u32]| Trial { id: 808 + k as u64, agent: ids[k], need: Need::CommandsOff, why: format!("Rookery started {name} with its commands off, and it had no way to run one. It still reads, searches and edits files."), items: items.to_vec(), ..p.trials[0].clone() };
+                let rows = [off(1, "Codex", &[1, 3, 6]), off(2, "Claude Code", &[2, 11]), off(3, "Claude Code", &[8]), off(4, "Claude Code", &[1, 2, 3])];
+                p.trials.splice(1..1, rows);
             }
         }
         "project-plan-fit" => {

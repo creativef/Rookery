@@ -330,6 +330,11 @@ fn commands_have_to_be_chosen_and_whats_missing_takes_an_approve_anyway() {
     assert!(!n.iter().any(picked), "nothing is chosen beforehand");
     h.press("Commands in this project's folder: No commands");
     assert!(h.p().commands_said == Some(false) && !h.p().commands && h.p().state == State::Plan);
+    // whether the engines can be held to that is looked at first
+    assert!(h.p().trying() && h.find("Approve anyway").is_none());
+    h.press("Approve and start");
+    assert!(h.p().state == State::Plan, "not while it's being looked at");
+    h.press("Skip what's still being tried");
     assert!(h.find("Approve and start").is_none());
     h.press("Approve anyway");
     assert!(h.p().state == State::Running && h.p().decided.iter().any(|d| d.contains("wasn't in reach")));

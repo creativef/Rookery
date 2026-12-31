@@ -49,7 +49,7 @@ Run the check. A `CHANGED` line names each covered function that differs from wh
 - the model and budget arguments that `start_next_run` adds
 - the arguments that `review_spec` builds
 - `add_bridge` and `add_brief`
-- `codex_off::close` and `own_settings`: the fixed switches that take Codex's command tool away in a project with a no, and the person's own model settings, as `-c key="value"` with plain words only
+- `commands_off::close`, `own_settings` and `own_claude_settings`: in a project with a no, the fixed switches that take the command tool away, the person's own model settings for Codex as `-c key="value"` with plain words only, and for Claude Code one JSON object after `--settings` that never holds an allow rule, a mode or a hook
 - the `Bash(...)` and `Edit(...)` grants, which always start with that fixed word
 
 **Out of scope.** The check does not cover what the engines do with correct flags, the person's own `~/.claude` and `~/.codex` settings, or environment variables.

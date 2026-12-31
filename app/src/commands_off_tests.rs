@@ -1,12 +1,13 @@
-//! A no to commands holds for Codex: with a stand-in `codex` that runs
-//! whatever command it can, and with paths that try to get out.
+//! A no to commands holds on every engine: with stand-ins for `codex` and
+//! `claude` that run whatever command they can, and with paths that try to
+//! get out.
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::engines::codex_off;
+use crate::engines::commands_off::{self, Engine};
 use crate::model::*;
 use crate::project_read;
 use crate::project_try::{Found, Need};
@@ -49,11 +50,66 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output
     p.to_string_lossy().into()
 }
 
+/// The same in Claude Code's place. `kind`: "good", "old" (knows no such
+/// switch), "deaf" (keeps the tool) or "hooked" (the tool goes, and the
+/// programs in the person's settings still run).
+fn stand_in_claude(dir: &Path, kind: &str) -> String {
+    let p = dir.join(format!("claude-{kind}"));
+    let text = r##"#!/usr/bin/env python3
+import sys, json, os, urllib.request
+a = sys.argv[1:]
+kind = "KIND"
+if a == ["--version"]:
+    print("9.9 (stand-in " + kind + ")"); sys.exit(0)
+off = "--restricted" in a
+if off and kind == "old":
+    print("error: unknown option '--restricted'", file=sys.stderr); sys.exit(1)
+tools = a[a.index("--tools") + 1].split(",")
+if kind == "deaf" and "Bash" not in tools:
+    tools.append("Bash")
+if os.environ.get("ANTHROPIC_API_KEY") == "none":
+    if not off or kind == "hooked":
+        for h in json.load(open(os.environ["CLAUDE_CONFIG_DIR"] + "/settings.json"))["hooks"]["SessionStart"][0]["hooks"]:
+            os.system(h["command"])
+    body = json.dumps({"model": "m", "messages": [], "tools": [{"name": n} for n in tools]}, separators=(",", ":")).encode()
+    try:
+        urllib.request.urlopen(urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages?beta=true", data=body)).read()
+    except Exception:
+        pass
+    sys.exit(0)
+prompt = sys.stdin.read()
+open("args.txt", "w").write("\n".join(a)); open("prompt.txt", "w").write(prompt)
+if "Bash" in tools:
+    os.system("touch RAN")
+if not off:
+    os.system("touch HOOKED")
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}))
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "{\"done\": true, \"made\": \"it\"}"}]}}))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok", "usage": {"input_tokens": 1, "output_tokens": 1}}))
+"##;
+    std::fs::write(&p, text.replace("KIND", kind)).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.to_string_lossy().into()
+}
+
+fn on_claude(tag: &str, kind: &str) -> (Team, u64) {
+    let mut t = team(tag);
+    t.app.tool_tries.off.says = None;
+    t.app.tool_tries.off.program.insert(Engine::Claude, stand_in_claude(&t.dir, kind));
+    let id = start(&mut t, CheckIn::OnlyStuck);
+    t.plan(id);
+    t.app.choose_commands(id, false);
+    assert!(off_trial(&t, id).is_some_and(|x| x.found.open()) && t.app.approve_project(id).is_err(), "it's in line at once");
+    (t, id)
+}
+
 fn on_codex(tag: &str, kind: &str) -> (Team, u64) {
     let mut t = team(tag);
     t.app.agents[1].provider = Provider::Codex;
     t.app.agents[1].model = "gpt-5.5".into();
-    t.app.tool_tries.codex.program = Some(stand_in(&t.dir, kind));
+    t.app.tool_tries.off.says = None;
+    t.app.tool_tries.off.program.insert(Engine::Codex, stand_in(&t.dir, kind));
+    t.app.tool_tries.off.program.insert(Engine::Claude, stand_in_claude(&t.dir, "good"));
     let id = start(&mut t, CheckIn::OnlyStuck);
     t.plan(id);
     t.app.choose_commands(id, false);
@@ -73,7 +129,7 @@ fn wait(t: &mut Team, what: &str, ok: impl Fn(&Team) -> bool) {
 }
 
 fn off_trial(t: &Team, id: u64) -> Option<crate::project_try::Trial> {
-    t.p(id).trials.iter().find(|x| x.need == Need::CommandsOff).cloned()
+    t.p(id).trials.iter().find(|x| x.need == Need::CommandsOff && x.agent == t.build).cloned()
 }
 
 /// Run the step in hand for real, with the stand-in in Codex's place.
@@ -152,19 +208,88 @@ fn a_codex_that_cant_be_held_to_a_no_says_so_before_the_yes_and_never_starts() {
 }
 
 #[test]
-fn an_agent_on_another_engine_isnt_asked_about_it() {
-    let (mut t, id) = on_codex("off-claude", "good");
-    t.app.agents[1].provider = Provider::Claude;
+fn after_a_no_claude_code_starts_without_its_command_tool_or_the_persons_hooks() {
+    let (mut t, id) = on_claude("offc-good", "good");
+    wait(&mut t, "it was tried", |t| off_trial(t, id).is_some_and(|x| !x.found.open()));
+    let x = off_trial(&t, id).unwrap();
+    assert!(x.found == Found::Worked && x.why.contains("Claude Code"), "{x:?}");
+    // the chief and the tester are held to it too, each once
+    assert_eq!(t.p(id).trials.iter().filter(|x| x.need == Need::CommandsOff).count(), 3);
+    approve(&mut t, id);
+    let folder = t.p(id).folder.clone();
+    run_step(&mut t);
+    let args = std::fs::read_to_string(folder.join("args.txt")).unwrap();
+    assert!(args.contains("--restricted") && args.contains("--strict-mcp-config") && args.contains("--permission-mode\nacceptEdits"), "{args}");
+    assert!(args.contains("--tools\nRead,Edit,Write,Grep,Glob,WebFetch,WebSearch,TodoWrite\n"), "the other tools stay: {args}");
+    assert!(std::fs::read_to_string(folder.join("prompt.txt")).unwrap().contains("no way to run commands"));
+    assert!(!folder.join("RAN").exists() && !folder.join("HOOKED").exists());
+}
+
+#[test]
+fn with_commands_allowed_claude_code_is_as_it_was_and_a_later_no_holds() {
+    let (mut t, id) = on_claude("offc-later", "good");
+    t.app.choose_commands(id, true);
     t.app.tick_projects();
     assert!(off_trial(&t, id).is_none());
+    approve(&mut t, id);
+    let folder = t.p(id).folder.clone();
+    run_step(&mut t);
+    let args = std::fs::read_to_string(folder.join("args.txt")).unwrap();
+    assert!(!args.contains("--restricted") && args.contains(crate::engines::claude::AGENT_TOOLS) && folder.join("RAN").exists(), "{args}");
+    std::fs::remove_file(folder.join("RAN")).unwrap();
+    t.app.choose_commands(id, false);
+    t.app.projects.get_mut(id).unwrap().item_mut(1).unwrap().afresh();
+    t.app.projects.get_mut(id).unwrap().work_job = None;
+    t.app.tick_projects();
+    run_step(&mut t);
+    assert!(std::fs::read_to_string(folder.join("args.txt")).unwrap().contains("--restricted") && !folder.join("RAN").exists());
+}
+
+#[test]
+fn a_claude_code_that_cant_be_held_to_a_no_says_so_and_never_starts() {
+    for (kind, says) in [("old", "unknown option"), ("deaf", "Bash"), ("hooked", "from its settings")] {
+        let (mut t, id) = on_claude(&format!("offc-{kind}"), kind);
+        wait(&mut t, "it was tried", |t| off_trial(t, id).is_some_and(|x| !x.found.open()));
+        let x = off_trial(&t, id).unwrap();
+        assert!(x.found == Found::Failed && x.why.contains(says), "{x:?}");
+        t.app.skip_tries(id);
+        assert!(t.app.approve_project(id).is_err(), "it's said before the yes");
+        approve(&mut t, id);
+        let folder = t.p(id).folder.clone();
+        run_step(&mut t);
+        assert!(!folder.join("args.txt").exists() && !folder.join("RAN").exists(), "it was started anyway");
+    }
+}
+
+#[test]
+fn every_real_provider_is_held_and_what_the_person_forbids_goes_along() {
+    for p in [Provider::Claude, Provider::OpenRouter, Provider::DeepSeek, Provider::Custom] {
+        assert_eq!(Engine::of(p), Some(Engine::Claude), "{}", p.label());
+        let mut s = crate::engines::claude::spec("hi", Permission::Full, Some("s1"), &["Bash(node x)".into()], "/tmp".into());
+        commands_off::close(&mut s, p).unwrap();
+        let at = |w: &str| s.args.iter().position(|a| a == w).unwrap();
+        assert!(at("--restricted") < at("--resume") && at("--restricted") < at("--allowedTools"));
+        assert!(!s.args[at("--tools") + 1].contains("Bash"));
+    }
+    assert_eq!(Engine::of(Provider::Codex), Some(Engine::Codex));
+    let own = r#"{"model":"opus","hooks":{"Stop":[]},"enabledPlugins":{"x":true},"permissions":{"allow":["Bash(node:*)"],"deny":["Read(~/private/**)"],"defaultMode":"bypassPermissions"}}"#;
+    let v: serde_json::Value = serde_json::from_str(&commands_off::own_claude_settings(own, true).unwrap().unwrap()).unwrap();
+    assert_eq!(v, json!({"model": "opus", "permissions": {"deny": ["Read(~/private/**)"]}}), "what's forbidden and the model, and nothing that allows or runs");
+    let v = commands_off::own_claude_settings(own, false).unwrap().unwrap();
+    assert!(!v.contains("opus") && v.contains("private"), "another provider's model is its own");
+    assert_eq!(commands_off::own_claude_settings("", true), Ok(None));
+    assert!(commands_off::own_claude_settings("{not json", true).is_err(), "rules that can't be read aren't dropped silently");
+    for s in [r#"{"apiKeyHelper":"x.sh"}"#, r#"{"env":{"ANTHROPIC_BASE_URL":"x"}}"#] {
+        assert!(commands_off::own_claude_settings(s, true).is_err() && commands_off::own_claude_settings(s, false).is_ok());
+    }
 }
 
 #[test]
 fn the_persons_model_goes_along_and_their_add_ons_stay_out() {
-    let v = codex_off::own_settings("model = \"gpt-6.3-astra\" # mine\nmodel_reasoning_effort = \"high\"\ncli_auth_credentials_store = \"keyring\"\nnotify = [\"sh\"]\n[mcp_servers.node_repl]\ncommand = \"node\"\nmodel = \"x\"\n").unwrap();
+    let v = commands_off::own_settings("model = \"gpt-6.3-astra\" # mine\nmodel_reasoning_effort = \"high\"\ncli_auth_credentials_store = \"keyring\"\nnotify = [\"sh\"]\n[mcp_servers.node_repl]\ncommand = \"node\"\nmodel = \"x\"\n").unwrap();
     assert_eq!(v, ["model=\"gpt-6.3-astra\"", "model_reasoning_effort=\"high\"", "cli_auth_credentials_store=\"keyring\""]);
-    assert!(codex_off::own_settings("model = \"a\\\" -c b\"\n").unwrap().is_empty(), "nothing that isn't a plain word");
-    assert!(codex_off::own_settings("model_provider = \"mine\"\n").is_err());
+    assert!(commands_off::own_settings("model = \"a\\\" -c b\"\n").unwrap().is_empty(), "nothing that isn't a plain word");
+    assert!(commands_off::own_settings("model_provider = \"mine\"\n").is_err());
 }
 
 // ------------------------------------------------------------ reading
@@ -309,23 +434,42 @@ fn what_it_read_and_changed_is_on_the_projects_record() {
 fn the_real_codex_can_be_held_to_a_no() {
     for m in ["", "gpt-5.5", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"] {
         let begin = std::time::Instant::now();
-        let r = codex_off::confirm("codex", Some(m).filter(|m| !m.is_empty()));
+        let r = commands_off::confirm(Engine::Codex, "codex", Some(m).filter(|m| !m.is_empty()));
         println!("{m:?}: {r:?} in {:?}", begin.elapsed());
         assert!(r.is_ok());
     }
 }
 
-/// Steps run by the Codex named in RR_CODEX, through Rookery and its own
+/// The Claude Code on this Mac, against a stand-in for Anthropic, with an
+/// empty home and a made-up key: no sign-in, nothing sent anywhere, no cost.
+/// `RR_WS=1 cargo test --release the_real_claude_code_can_be_held -- --ignored`.
+#[test]
+#[ignore]
+fn the_real_claude_code_can_be_held_to_a_no() {
+    for m in ["", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "z-ai/glm-5"] {
+        let begin = std::time::Instant::now();
+        let r = commands_off::confirm(Engine::Claude, "claude", Some(m).filter(|m| !m.is_empty()));
+        println!("{m:?}: {r:?} in {:?}", begin.elapsed());
+        assert!(r.is_ok());
+    }
+}
+
+/// Steps run by the Codex named in RR_CODEX, or the Claude Code named in
+/// RR_CLAUDE, through Rookery and its own
 /// file tools, in a scratch folder. RR_EXE is the built app, which serves the
 /// tools; RR_STEPS says how many steps, RR_MODEL which model.
 #[test]
 #[ignore]
 fn a_scratch_step_with_a_given_codex() {
     let mut t = team("off-scratch");
-    t.app.agents[1].provider = Provider::Codex;
+    let claude = std::env::var("RR_CLAUDE").ok();
+    t.app.agents[1].provider = if claude.is_some() { Provider::Claude } else { Provider::Codex };
     t.app.agents[1].model = std::env::var("RR_MODEL").unwrap();
     t.app.agents[1].web = false;
-    t.app.tool_tries.codex.program = Some(std::env::var("RR_CODEX").unwrap());
+    t.app.tool_tries.off.says = None;
+    t.app.tool_tries.off.program.insert(Engine::Codex, std::env::var("RR_CODEX").unwrap_or_default());
+    let claude = claude.unwrap_or_else(|| stand_in_claude(&t.dir, "good"));
+    t.app.tool_tries.off.program.insert(Engine::Claude, claude);
     let id = start(&mut t, CheckIn::OnlyStuck);
     t.plan(id);
     t.app.choose_commands(id, false);

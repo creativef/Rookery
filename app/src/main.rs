@@ -70,7 +70,7 @@ mod doctor;
 mod project_files;
 mod project_read;
 #[cfg(test)]
-mod codex_off_tests;
+mod commands_off_tests;
 mod project_fit;
 #[cfg(test)]
 mod projects_fit_tests;

@@ -1696,11 +1696,8 @@ pub(crate) fn commands_choice(ui: &mut Ui, app: &mut App, p: &Project) {
     small(ui, "It isn't a yes to paying, sending, publishing or handing over passwords. They're told to leave those to you, and risky steps in add-ons still ask.");
     ui.add_space(4.0);
     small(ui, "No means they only read and change files here. Lines that need a command are marked, and nobody asks you to allow one. You can change your choice later, under Folder.");
-    let codex: Vec<String> = p.team.iter().filter(|m| app.agent_by_id(m.agent).is_some_and(|a| a.provider == crate::providers::Provider::Codex)).map(|m| app.name_of(m.agent)).collect();
-    if !codex.is_empty() {
-        ui.add_space(4.0);
-        small(ui, &format!("{} on Codex. After a No, Rookery switches off Codex's own way to run commands, leaves out the add-ons in your Codex settings, and gives it Rookery's tools for reading files.", if codex.len() == 1 { format!("{} runs", codex[0]) } else { format!("{} run", crate::mail::names_list(&codex)) }));
-    }
+    ui.add_space(4.0);
+    small(ui, "After a No, Rookery takes the command tool away from every agent here, and leaves out the add-ons and automatic scripts in your own Claude Code and Codex settings. It checks that this holds before each step. Add-ons you connected in Rookery still work.");
 }
 
 /// What the agents need, what Rookery saw when it tried, and what to do.
