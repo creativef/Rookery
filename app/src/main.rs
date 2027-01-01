@@ -66,6 +66,7 @@ mod table;
 mod savings;
 mod fallback;
 mod limits;
+mod convos;
 mod doctor;
 mod project_files;
 mod project_read;
@@ -1052,6 +1053,7 @@ fn apply_view(app: &mut model::App, view: &str) {
             app.house.about = view == "about";
             app.house.watch = view.starts_with("watch");
         }
+        "convos" | "convo-new" | "convo-about" => convos::demo(app, view),
         "channels" => {
             app.tab = model::Tab_::Channels;
             app.selected_channel = 0;

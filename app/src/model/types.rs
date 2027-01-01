@@ -324,6 +324,18 @@ pub struct Agent {
     /// Side threads kept beside the main chat.
     #[serde(default)]
     pub threads: Vec<SideThread>,
+    /// Earlier conversations, put away whole (convos.rs). The open one is
+    /// this agent's own fields: its id, and its name once it has one.
+    #[serde(default)]
+    pub convos: Vec<crate::convos::Convo>,
+    #[serde(default)]
+    pub convo: u64,
+    #[serde(default)]
+    pub convo_title: String,
+    /// The engine doesn't have the open conversation: its text goes along
+    /// with the next message.
+    #[serde(default)]
+    pub retell: bool,
     /// The real engine's conversation id, so the next message resumes it.
     #[serde(default)]
     pub engine_session: Option<String>,

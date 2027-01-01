@@ -53,6 +53,9 @@ pub const SCREENS: &[&str] = &[
     "agent-mail",
     "agent-cap",
     "memory-v2",
+    "convos",
+    "convo-new",
+    "convo-about",
     "threads",
     "queue",
     "settings",
@@ -216,7 +219,7 @@ fn tab_walk(view: &str) -> (usize, usize, Vec<String>) {
 #[test]
 fn tab_reaches_every_control_and_a_ring_shows_where_the_focus_is() {
     let mut problems = Vec::new();
-    for view in ["david-chat", "david-room-files", "david-room-files-panel", "david-usage", "work", "library", "workflows", "settings", "schedule-demo", "nightshift-setup", "nightshift-report", "settings-doctor", "room-discuss", "library-tables", "browser-human", "projects", "project-new-pick", "project-plan", "project-plan-team", "project-plan-tools", "project-plan-tools-no", "project-plan-signin", "project-plan-fit", "project-look-tell", "project-signin", "project-signin-missed", "project-no-commands", "project-stage-empty", "project-ahead", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-dash-folder", "project-proof", "project-finished"] {
+    for view in ["david-chat", "convos", "convo-about", "david-room-files", "david-room-files-panel", "david-usage", "work", "library", "workflows", "settings", "schedule-demo", "nightshift-setup", "nightshift-report", "settings-doctor", "room-discuss", "library-tables", "browser-human", "projects", "project-new-pick", "project-plan", "project-plan-team", "project-plan-tools", "project-plan-tools-no", "project-plan-signin", "project-plan-fit", "project-look-tell", "project-signin", "project-signin-missed", "project-no-commands", "project-stage-empty", "project-ahead", "project-plan-hires", "project-plan-aside", "project-hires", "project-dash", "project-dash-folder", "project-proof", "project-finished"] {
         let (focusable, reached, no_ring) = tab_walk(view);
         if reached < focusable {
             problems.push(format!("{view}: Tab reached {reached} of {focusable} controls"));

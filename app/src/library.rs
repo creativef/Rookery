@@ -331,7 +331,7 @@ pub fn screen(ui: &mut egui::Ui, app: &mut App) {
 }
 
 /// When it was, in a few words: "today 14:05", "24 Dec 09:30".
-fn when_label(t: i64) -> String {
+pub(crate) fn when_label(t: i64) -> String {
     let lt = crate::routines::local(t);
     let now = crate::routines::local(crate::routines::now());
     const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

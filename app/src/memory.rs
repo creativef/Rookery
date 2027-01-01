@@ -631,10 +631,13 @@ impl App {
     pub(crate) fn review_prompt(&self, agent_id: u64) -> Result<(String, HashMap<u64, String>, u64), String> {
         let Some(a) = self.agent_by_id(agent_id) else { return Err("That agent was deleted.".into()) };
         let since = a.reviewed_upto;
-        let talk: Vec<String> = a
-            .messages
-            .iter()
-            .filter(|m| m.id > since && matches!(m.kind, MsgKind::Text | MsgKind::Relay))
+        // the open conversation, and what was said in others since then
+        let mut said: Vec<&crate::model::Message> = a.convos.iter().flat_map(|c| c.messages.iter()).chain(a.messages.iter()).filter(|m| m.id > since).collect();
+        said.sort_by_key(|m| m.id);
+        let upto = said.last().map_or(since, |m| m.id);
+        let talk: Vec<String> = said
+            .into_iter()
+            .filter(|m| matches!(m.kind, MsgKind::Text | MsgKind::Relay))
             .map(|m| {
                 let who = match m.speaker {
                     Speaker::Me => "You".to_string(),
@@ -644,7 +647,6 @@ impl App {
                 format!("{who}: {}", m.text.trim())
             })
             .collect();
-        let upto = a.messages.iter().map(|m| m.id).max().unwrap_or(since);
         if talk.is_empty() {
             return Err("Nothing new to review since last time.".into());
         }

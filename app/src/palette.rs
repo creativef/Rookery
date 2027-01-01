@@ -21,6 +21,7 @@ pub(crate) enum Cmd {
     OpenProject(u64),
     RunWorkflow,
     NewSideThread,
+    NewConvo(u64),
     ToggleCalm,
     /// A Library tab: Skills 0, Connections 1, Backups 2, Tables 3, Shared files 4.
     Shelf(u8),
@@ -56,7 +57,6 @@ pub(crate) fn items(app: &App) -> Vec<Item> {
         Item { label: "New agent".into(), hint: "action".into(), cmd: Cmd::NewAgent },
         Item { label: "New project".into(), hint: "action".into(), cmd: Cmd::NewProject },
         Item { label: "Run the workflow".into(), hint: "automation".into(), cmd: Cmd::RunWorkflow },
-        Item { label: "Start a side thread".into(), hint: "agent".into(), cmd: Cmd::NewSideThread },
         Item {
             label: if app.calm {
                 "Turn calm motion off".into()
@@ -69,6 +69,12 @@ pub(crate) fn items(app: &App) -> Vec<Item> {
         Item { label: "Show the welcome tour".into(), hint: "help".into(), cmd: Cmd::ReplayWelcome },
         Item { label: "Save diagnostics".into(), hint: "help".into(), cmd: Cmd::Diagnostics },
     ];
+    if let Some(a) = app.agents.get(app.selected) {
+        v.push(Item { label: format!("New conversation with {}", a.name), hint: "agent".into(), cmd: Cmd::NewConvo(a.id) });
+        if !a.provider.is_real() {
+            v.push(Item { label: "Start a side thread".into(), hint: "agent".into(), cmd: Cmd::NewSideThread });
+        }
+    }
     for p in &app.projects.list {
         v.push(Item { label: p.name.clone(), hint: "project".into(), cmd: Cmd::OpenProject(p.id) });
     }
@@ -102,7 +108,7 @@ pub(crate) fn found(app: &App, q: &str) -> Vec<Item> {
     }
     let mut hits: Vec<(u64, Item)> = Vec::new();
     for a in app.agents.iter().filter(|a| !a.archived) {
-        for m in a.messages.iter().rev() {
+        for m in a.messages.iter().chain(a.convos.iter().flat_map(|c| c.messages.iter())) {
             if let Some(snip) = around(&m.text, &q) {
                 hits.push((m.id, Item { label: snip, hint: format!("chat with {}", a.name), cmd: Cmd::FoundInChat(a.id, m.id) }));
             }
@@ -191,7 +197,7 @@ fn apply(app: &mut App, cmd: Cmd) {
         Cmd::OpenPage(id) => crate::pages_ui::open(app, id),
         Cmd::FoundInChat(agent, mid) => {
             apply(app, Cmd::OpenAgent(agent));
-            app.board_ui.jump_to = Some(mid);
+            app.show_chat_message(app.selected, mid);
         }
         Cmd::FoundInRoom(room, mid) => {
             apply(app, Cmd::OpenRoom(room));
@@ -208,8 +214,11 @@ fn apply(app: &mut App, cmd: Cmd) {
             crate::workflows::run_now(app);
         }
         Cmd::NewSideThread if app.agents.is_empty() => app.say("Make an agent first"),
-        Cmd::NewSideThread if app.agents[app.selected.min(app.agents.len() - 1)].provider.is_real() => {
-            app.say("Side threads for Claude and Codex agents aren't built yet")
+        Cmd::NewConvo(id) => {
+            if let Some(i) = app.agents.iter().position(|a| a.id == id) {
+                crate::home::step_in(app, i);
+                app.new_convo(i);
+            }
         }
         Cmd::NewSideThread => {
             let idx = app.selected.min(app.agents.len().saturating_sub(1));

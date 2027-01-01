@@ -54,6 +54,9 @@ login stays with that tool (the macOS Keychain or `~/.codex`).
   ship inside the agent's folder (`--setting-sources user --strict-mcp-config`).
 - **Streaming replies**, tool cards, real token counts on the context gauge, and
   conversations that pick up where they left off.
+- **New conversation** starts fresh with an agent, at the engine too. Earlier
+  conversations are kept, and opening one resumes it. What the agent remembers
+  and its files belong to the agent, so they come along.
 - **Stop** ends the engine and every command it started. A run over 30 minutes
   is stopped automatically. Quitting mid-run pauses the agent instead of
   re-sending on the next start.

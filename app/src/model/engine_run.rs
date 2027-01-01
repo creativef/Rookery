@@ -186,6 +186,10 @@ impl App {
         if off {
             prompt = format!("{}\n\n{prompt}", crate::project_read::how(a.provider == Provider::Codex, for_project.as_ref().is_some_and(|p| p.reads_only)));
         }
+        // a conversation the engine doesn't have: Rookery's text of it goes along
+        if room.is_none() && session_owned.is_none() && a.retell {
+            prompt = format!("{}{prompt}", crate::convos::retold(a, item.id));
+        }
         if a.provider == Provider::Codex {
             // Codex has no system-prompt flag: the brief goes in front of the
             // first message of a conversation, and again whenever it changes.
@@ -451,7 +455,13 @@ impl App {
                     Some(cid) => {
                         self.agents[i].room_sessions.insert(cid, id);
                     }
-                    None => self.agents[i].engine_session = Some(id),
+                    None => {
+                        let a = &mut self.agents[i];
+                        a.engine_session = Some(id);
+                        if a.on_backup.is_none() {
+                            a.retell = false;
+                        }
+                    }
                 },
                 E::Text(t) if room.is_some() => {
                     // 0: no bubble yet (or a tool call ended it), 1: inside one
@@ -586,9 +596,9 @@ impl App {
                 if let Some(at) = crate::nightshift::reset_at(&why, now) {
                     self.note_reset(qid, at);
                 }
-                if self.try_backup(i, qid, room, &why) || self.wait_for_limit(i, qid, room, &why) {
-                    // this run is over; the job waits for the backup model,
-                    // or for the limit to reset
+                if self.engine_forgot(i, qid, room, &why) || self.try_backup(i, qid, room, &why) || self.wait_for_limit(i, qid, room, &why) {
+                    // this run is over; the job waits for the backup model, for
+                    // the limit to reset, or to start its conversation again
                     self.drop_memory(agent_id);
                     self.changes_so_far(agent_id, room, qid);
                     self.runs.remove(&agent_id);
@@ -768,7 +778,7 @@ pub(crate) mod engine_tests {
         std::fs::create_dir_all(&bin).unwrap();
         let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/claude.jsonl");
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in *fail-429*) printf '%s\\n' \"$@\" > \"$PWD/failed-args.txt\"; cat > /dev/null; echo 'API Error: 429 Too Many Requests' >&2; exit 1;; *limit-once*) if [ ! -e \"$PWD/part1.txt\" ]; then cat > /dev/null; echo half > \"$PWD/part1.txt\"; echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-limit\"}}'; echo '{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":'$(($(date +%s) + 7200))',\"rateLimitType\":\"five_hour\"}}}}'; echo '{{\"type\":\"assistant\",\"error\":\"rate_limit\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"You have hit your session limit\"}}]}}}}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You have hit your session limit\"}}'; exit 1; fi;; *refuse-me*) cat > /dev/null; echo 'API Error: 400 Output blocked by content policy' >&2; exit 1;; esac\nprintf '%s\\n' \"$@\" > \"$PWD/args.txt\"\nprintf '%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" \"$ANTHROPIC_MODEL\" > \"$PWD/env.txt\"\ncat > \"$PWD/prompt.txt\"\nwhile IFS= read -r l; do echo \"$l\"; sleep 0.02; done < '{sample}'\n"
+            "#!/bin/sh\ncase \"$*\" in *fail-429*) printf '%s\\n' \"$@\" > \"$PWD/failed-args.txt\"; cat > /dev/null; echo 'API Error: 429 Too Many Requests' >&2; exit 1;; *gone-session*) cat > /dev/null; echo '{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"session_id\":\"gone-session\",\"errors\":[\"No conversation found with session ID: gone-session\"]}}'; exit 1;; *limit-once*) if [ ! -e \"$PWD/part1.txt\" ]; then cat > /dev/null; echo half > \"$PWD/part1.txt\"; echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-limit\"}}'; echo '{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":'$(($(date +%s) + 7200))',\"rateLimitType\":\"five_hour\"}}}}'; echo '{{\"type\":\"assistant\",\"error\":\"rate_limit\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"You have hit your session limit\"}}]}}}}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You have hit your session limit\"}}'; exit 1; fi;; *refuse-me*) cat > /dev/null; echo 'API Error: 400 Output blocked by content policy' >&2; exit 1;; esac\nprintf '%s\\n' \"$@\" > \"$PWD/args.txt\"\nprintf '%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" \"$ANTHROPIC_MODEL\" > \"$PWD/env.txt\"\ncat > \"$PWD/prompt.txt\"\nwhile IFS= read -r l; do echo \"$l\"; sleep 0.02; done < '{sample}'\n"
         );
         let exe = bin.join("claude");
         std::fs::write(&exe, script).unwrap();
@@ -779,7 +789,7 @@ pub(crate) mod engine_tests {
         }
         let codex_sample = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/codex.jsonl");
         let codex = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/codex-args.txt\"\ncat > \"$PWD/codex-prompt.txt\"\ncat '{codex_sample}'\n"
+            "#!/bin/sh\ncase \"$*\" in *gone-session*) cat > /dev/null; echo 'Error: thread/resume: thread/resume failed: no rollout found for thread id gone-session (code -32600)' >&2; exit 1;; esac\nprintf '%s\\n' \"$@\" > \"$PWD/codex-args.txt\"\ncat > \"$PWD/codex-prompt.txt\"\ncat '{codex_sample}'\n"
         );
         let cx = bin.join("codex");
         std::fs::write(&cx, codex).unwrap();

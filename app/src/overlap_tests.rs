@@ -168,7 +168,7 @@ fn pieces(ctx: &egui::Context, app: &mut crate::model::App, size: Vec2) -> (Vec<
     });
     let covers: Vec<(Rect, usize)> = covers
         .into_iter()
-        .filter_map(|r| o.shapes.iter().rposition(|c| matches!(&c.shape, egui::Shape::Rect(x) if x.rect.expand(1.0).contains_rect(r.shrink(1.0)) && r.expand(1.0).contains_rect(x.rect) && x.fill.a() >= 240)).map(|at| (r, at)))
+        .filter_map(|r| o.shapes.iter().rposition(|c| covers_all(&c.shape, r)).map(|at| (r, at)))
         .collect();
     for (i, c) in o.shapes.iter().enumerate().skip(start) {
         let (mut t, mut b) = (Vec::new(), Vec::new());
@@ -192,6 +192,16 @@ fn pieces(ctx: &egui::Context, app: &mut crate::model::App, size: Vec2) -> (Vec<
         bars.extend(b);
     }
     (texts, bars)
+}
+
+/// A solid fill under the whole of `r`, on its own or with its shadow (a
+/// card with a shadow is drawn as the two together).
+fn covers_all(s: &Shape, r: Rect) -> bool {
+    match s {
+        Shape::Vec(v) => v.iter().any(|x| covers_all(x, r)),
+        Shape::Rect(x) => x.blur_width == 0.0 && x.rect.expand(1.0).contains_rect(r.shrink(1.0)) && r.expand(1.0).contains_rect(x.rect) && x.fill.a() >= 240,
+        _ => false,
+    }
 }
 
 /// Every problem on one screen at the three sizes.
@@ -224,6 +234,13 @@ fn the_detector_sees_text_on_text_and_text_on_a_bar() {
     assert!(crossings(&[p("paused", 0.0), p("Resume", 41.0)], &[]).is_empty());
     let bar = Rect::from_min_size(Pos2::new(10.0, 15.0), Vec2::new(60.0, 4.0));
     assert_eq!(crossings(&[p("$5.00", 0.0)], &[bar]).len(), 1);
+}
+
+#[test]
+fn conversations_have_nothing_on_top_of_anything() {
+    for view in ["convos", "convo-new", "convo-about"] {
+        assert_clean(check(view, |_| {}));
+    }
 }
 
 #[test]
@@ -315,6 +332,8 @@ fn check_scaled(view: &str, text: u32, zoom: f32, windows: &[Vec2], prep: impl F
 
 const SCALED_VIEWS: &[(&str, Option<crate::model::Tab_>)] = &[
     ("david-chat", None),
+    ("convos", None),
+    ("convo-about", None),
     ("david-room-files", None),
     ("david-room-files-panel", None),
     ("david-room-at", None),

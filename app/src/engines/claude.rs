@@ -412,6 +412,7 @@ impl LineParser for Parser {
                         .get("result")
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
+                        .or_else(|| v.get("errors").and_then(|e| e.get(0)).and_then(Value::as_str).filter(|s| !budget && !s.trim().is_empty()))
                         .unwrap_or(if budget { "it reached the most this run was allowed to spend" } else { "the run failed" });
                     out.push(EngineEvent::Error(super::explain(DISPLAY, why)));
                 } else {

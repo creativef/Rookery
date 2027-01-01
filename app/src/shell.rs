@@ -121,6 +121,7 @@ fn shell_inner(ctx: &egui::Context, app: &mut App) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum AgentAction {
     Open,
+    NewConvo,
     SideThread,
     Pin,
     Unread,
@@ -162,6 +163,7 @@ pub(crate) fn agent_menu(ui: &mut egui::Ui, a: &crate::model::Agent) -> Option<A
         }
     };
     item(ui, Icon::Chevron, "Open", CREAM(), AgentAction::Open);
+    item(ui, Icon::Plus, "New conversation", CREAM(), AgentAction::NewConvo);
     if !a.provider.is_real() {
         item(ui, Icon::Plus, "New side thread", CREAM(), AgentAction::SideThread);
     }
@@ -186,6 +188,10 @@ pub fn run_agent_action(app: &mut App, idx: usize, act: AgentAction) {
         AgentAction::Open => {
             app.selected = idx;
             app.agents[idx].unread = 0;
+        }
+        AgentAction::NewConvo => {
+            crate::home::step_in(app, idx);
+            app.new_convo(idx);
         }
         AgentAction::SideThread => {
             app.selected = idx;
@@ -240,7 +246,7 @@ pub fn delete_dialog(ctx: &egui::Context, app: &mut App) {
                 ui.label(RichText::new("This is your only agent. Make another one first, or archive this one instead.").color(FOG()).size(crate::theme::ts(12.5)));
             } else {
                 ui.label(
-                    RichText::new("Its chat history, queue and side threads go too, and so do its browser (with any sites it was signed in to) and the logins you saved for it. This can't be undone. Files in its workspace folder are not touched.")
+                    RichText::new("Its conversations and queue go too, and so do its browser (with any sites it was signed in to) and the logins you saved for it. This can't be undone. Files in its workspace folder are not touched.")
                         .color(FOG())
                         .size(crate::theme::ts(12.5)),
                 );
@@ -517,10 +523,14 @@ fn about_page(ui: &mut egui::Ui, app: &mut App, idx: usize) {
             });
             crate::widgets::name_only(ui, &c.response, "Its room in the house");
         });
+        about_section(ui, "Conversations");
+        crate::convos::about_list(ui, app, idx);
         about_section(ui, "This session");
         session_tab(ui, app, idx);
-        about_section(ui, "Side threads");
-        threads_pane(ui, app, idx);
+        if !app.agents[idx].provider.is_real() {
+            about_section(ui, "Side threads");
+            threads_pane(ui, app, idx);
+        }
         about_section(ui, "Files");
         files_tab(ui, app, idx);
         about_section(ui, "Queue");
@@ -592,6 +602,7 @@ fn chat_panel(ui: &mut egui::Ui, app: &mut App) {
             about_page(ui, app, idx);
             return;
         }
+        crate::convos::bar(ui, app, idx);
         ui.add_space(8.0);
 
         // what waits sits just above the message box, never scrolled away
@@ -629,14 +640,14 @@ fn chat_panel(ui: &mut egui::Ui, app: &mut App) {
         let list = egui::ScrollArea::vertical().drag_to_scroll(false)
             .auto_shrink([false, false])
             .stick_to_bottom(app.board_ui.jump_to.is_none())
-            .id_salt("chat_scroll")
+            .id_salt(("chat_scroll", app.agents[idx].id, app.agents[idx].convo))
             .max_height((ui.available_height() - composer_h).max(0.0))
             // (else it keeps 64 points, and pushes the message box off a short window)
             .min_scrolled_height(0.0)
             .show(ui, |ui| { crate::widgets::follow_focus(ui);
                 ui.add_space(4.0);
                 // only the messages in sight are drawn (see LazyRows)
-                let mut lazy = crate::widgets::LazyRows::begin(ui, ("chat_rows", app.agents[idx].id));
+                let mut lazy = crate::widgets::LazyRows::begin(ui, ("chat_rows", app.agents[idx].id, app.agents[idx].convo));
                 let count = app.agents[idx].messages.len();
                 for k in 0..count {
                     let (mid, size) = {
@@ -731,7 +742,11 @@ fn chat_panel(ui: &mut egui::Ui, app: &mut App) {
                     });
                 }
                 lazy.end(ui);
-                first_asks(ui, app, idx);
+                if app.agents[idx].messages.is_empty() && !app.agents[idx].convos.is_empty() {
+                    crate::convos::fresh_note(ui, app, idx);
+                } else {
+                    first_asks(ui, app, idx);
+                }
                 if let Some(mid) = pinned.filter(|_| tall) {
                     waiting_card(ui, app, idx, &waiting, mid, ask_key, ask_most);
                 }
@@ -2235,9 +2250,7 @@ fn threads_pane(ui: &mut egui::Ui, app: &mut App, idx: usize) {
         }
     }
     ui.add_space(4.0);
-    if app.agents[idx].provider.is_real() {
-        ui.label(RichText::new("Side threads for Claude and Codex agents aren't built yet; this agent has one thread.").color(DIM()).size(crate::theme::ts(11.0)));
-    } else if action(ui, Icon::Plus, "Start a side thread", FOG(), true).clicked() {
+    if action(ui, Icon::Plus, "Start a side thread", FOG(), true).clicked() {
         app.start_side_thread(idx);
     }
 }

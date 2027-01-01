@@ -492,6 +492,10 @@ impl App {
         a.parts.clear();
         a.reactions.clear();
         a.threads.clear();
+        a.convos.clear();
+        a.convo = 0;
+        a.convo_title.clear();
+        a.retell = false;
         a.engine_session = None;
         a.room_sessions.clear();
         a.prompts.clear();

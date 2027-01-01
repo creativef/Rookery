@@ -112,7 +112,10 @@ pub fn message_count(state: &serde_json::Value) -> usize {
     let msgs = |k: &str| {
         state.get(k).and_then(|x| x.as_array()).map_or(0, |list| list.iter().map(|a| a.get("messages").and_then(|m| m.as_array()).map_or(0, |m| m.len())).sum::<usize>())
     };
-    msgs("agents") + msgs("channels")
+    // and the agents' earlier conversations
+    let count = |v: &serde_json::Value, k: &str, f: &dyn Fn(&serde_json::Value) -> usize| v.get(k).and_then(|x| x.as_array()).map_or(0, |l| l.iter().map(f).sum::<usize>());
+    let earlier = count(state, "agents", &|a| count(a, "convos", &|c| count(c, "messages", &|_| 1)));
+    msgs("agents") + msgs("channels") + earlier
 }
 
 /// The same count for the workspace that is open now.

@@ -1107,7 +1107,11 @@ pub fn open_thing(app: &mut App, key: &str, id: u64) {
                             app.board_ui.jump_to = Some(mid);
                         }
                     }
-                    None => app.board_ui.jump_to = Some(mid),
+                    None => {
+                        if let Some(i) = app.agents.iter().position(|a| a.id == id) {
+                            app.show_chat_message(i, mid);
+                        }
+                    }
                 }
             }
         }

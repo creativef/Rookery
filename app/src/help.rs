@@ -8,6 +8,7 @@ use crate::theme::*;
 /// (title, words people might search for, the answer)
 pub const TOPICS: &[(&str, &str, &str)] = &[
     ("Agents", "agent new make instructions role engine claude codex model", "An agent is a helper with a name, a job and its own folder. Make one with New agent: give it a name and say what it's for. It runs on Claude or Codex with your own sign-in, or on a key provider like OpenRouter."),
+    ("Start a new conversation", "new conversation chat fresh start over clear topic idea earlier history back context", "New conversation, above an agent's chat or in its right-click menu, starts fresh: the agent doesn't see what you said before. The earlier conversation is kept; its name above the chat lists them all, and opening one carries on where it stopped. What the agent remembers, what it learned from you and its files belong to the agent, so they come along. Messages from routines, workflows and other agents go to the conversation that is open."),
     ("Rooms", "room channel group several agents mention @ who answers files board", "A room is one chat with several agents. Everyone answers in turn, or @mention one. Share files with the paperclip, pin notes to the board, and see what the room has cost under its name."),
     ("Ask first, and the other permissions", "permission ask first act freely full workspace allow card approve decline", "At Ask first an agent stops and shows a card before it changes a file, runs a command, opens a new site or uses a connector tool. Allow once, Always, or Decline. At Act freely it works inside its own folder without asking."),
     ("See what changed, and undo", "undo changes diff restore snapshot revert files", "When a job changes files in an agent's folder, the changes open beside its chat and stay until you close them (Esc). Drag the line to give either side more room. In a room, a card lists them instead. Undo puts the folder back; it never overwrites newer work without asking, and it doesn't undo git commits."),
@@ -24,6 +25,7 @@ pub const TOPICS: &[(&str, &str, &str)] = &[
 
 /// What's new in this version, newest first.
 pub const WHATS_NEW: &[&str] = &[
+    "New conversation: start fresh with an agent, and go back to earlier conversations when you like.",
     "A job stopped by a usage limit waits for the reset, then carries on by itself.",
     "An agent's changes open beside its chat when a job ends, and stay until you close them.",
     "Requests wait above the message box, one at a time.",
